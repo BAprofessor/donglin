@@ -1,0 +1,10 @@
+target/
+.git/
+.idea/
+*.iml
+*.log
+frontend/
+docker/
+docker-compose.yml
+src/main/resources/application-local.yml
+src/main/resources/static/

@@ -1,0 +1,141 @@
+name: donglin-tabletennis
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: donglin-mysql
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      LANG: C.UTF-8
+      MYSQL_DATABASE: donglin
+      MYSQL_ROOT_PASSWORD: ${DONGLIN_DB_PASSWORD:-root123}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    volumes:
+      - donglin-mysql-data:/var/lib/mysql
+      - ./src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./src/main/resources/db/data.sql:/docker-entrypoint-initdb.d/02-data.sql:ro
+    networks:
+      - donglin-net
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    container_name: donglin-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - donglin-redis-data:/data
+    networks:
+      - donglin-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  rmqnamesrv:
+    image: apache/rocketmq:5.3.1
+    container_name: donglin-rmqnamesrv
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      JAVA_OPT_EXT: "-Xms256m -Xmx256m -Xmn128m"
+    command: sh mqnamesrv
+    networks:
+      - donglin-net
+
+  rmqbroker:
+    image: apache/rocketmq:5.3.1
+    container_name: donglin-rmqbroker
+    restart: unless-stopped
+    depends_on:
+      - rmqnamesrv
+    environment:
+      TZ: Asia/Shanghai
+      JAVA_OPT_EXT: "-Xms512m -Xmx512m -Xmn256m"
+    volumes:
+      - ./docker/rocketmq/broker.conf:/home/rocketmq/broker.conf:ro
+    command: sh mqbroker -c /home/rocketmq/broker.conf
+    networks:
+      - donglin-net
+
+  rmq-init:
+    image: apache/rocketmq:5.3.1
+    container_name: donglin-rmq-init
+    restart: "no"
+    depends_on:
+      - rmqbroker
+    environment:
+      TZ: Asia/Shanghai
+    entrypoint:
+      - sh
+      - -c
+      - |
+        until /home/rocketmq/rocketmq-5.3.1/bin/mqadmin clusterList -n rmqnamesrv:9876 2>/dev/null | grep -q broker-a; do
+          echo "Waiting for rmqbroker..."
+          sleep 2
+        done
+        /home/rocketmq/rocketmq-5.3.1/bin/mqadmin updateTopic -n rmqnamesrv:9876 -c DefaultCluster -t DONGLIN_BOOKING_TOPIC -r 8 -w 8
+        /home/rocketmq/rocketmq-5.3.1/bin/mqadmin updateTopic -n rmqnamesrv:9876 -c DefaultCluster -t DONGLIN_DELAY_TOPIC -r 8 -w 8
+        /home/rocketmq/rocketmq-5.3.1/bin/mqadmin updateTopic -n rmqnamesrv:9876 -c DefaultCluster -t DONGLIN_WAITLIST_TOPIC -r 8 -w 8
+    networks:
+      - donglin-net
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: donglin-backend:latest
+    container_name: donglin-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rmq-init:
+        condition: service_completed_successfully
+    ports:
+      - "8082:8082"
+    environment:
+      TZ: Asia/Shanghai
+      DONGLIN_DB_URL: jdbc:mysql://mysql:3306/donglin?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+      DONGLIN_DB_USERNAME: root
+      DONGLIN_DB_PASSWORD: ${DONGLIN_DB_PASSWORD:-root123}
+      DONGLIN_REDIS_HOST: redis
+      DONGLIN_REDIS_PORT: 6379
+      DONGLIN_ROCKETMQ_NAMESRV: rmqnamesrv:9876
+    networks:
+      - donglin-net
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: donglin-web:latest
+    container_name: donglin-web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8088:80"
+    networks:
+      - donglin-net
+
+volumes:
+  donglin-mysql-data:
+  donglin-redis-data:
+
+networks:
+  donglin-net:
+    driver: bridge

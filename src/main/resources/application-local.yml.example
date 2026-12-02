@@ -1,0 +1,6 @@
+# 复制本文件为 application-local.yml 并填入你本机 MySQL 8.4 的账号密码。
+# application-local.yml 已被 .gitignore 忽略，不会提交到 Git。
+spring:
+  datasource:
+    username: root
+    password: your_mysql_password_here

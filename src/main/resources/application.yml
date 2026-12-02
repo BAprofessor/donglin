@@ -1,0 +1,50 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: donglin-tabletennis
+  config:
+    import: optional:classpath:application-local.yml
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${DONGLIN_DB_URL:jdbc:mysql://127.0.0.1:3306/donglin?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DONGLIN_DB_USERNAME:root}
+    password: ${DONGLIN_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+  data:
+    redis:
+      host: ${DONGLIN_REDIS_HOST:127.0.0.1}
+      port: ${DONGLIN_REDIS_PORT:6379}
+      database: 0
+      timeout: 3000ms
+      lettuce:
+        pool:
+          max-active: 32
+          max-idle: 16
+          min-idle: 4
+
+rocketmq:
+  name-server: ${DONGLIN_ROCKETMQ_NAMESRV:127.0.0.1:9876}
+  producer:
+    group: donglin-producer-group
+    send-message-timeout: 5000
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: input
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{traceId:-}] %logger{36} - %msg%n"
+
+donglin:
+  bitmap:
+    reconcile-days: 7
+  auth:
+    token-ttl-hours: 24
