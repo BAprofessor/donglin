@@ -1,5 +1,7 @@
 package com.donglin.tabletennis.auth;
 
+import com.donglin.tabletennis.auth.entity.SysUser;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -19,4 +21,10 @@ public class LoginUser {
     private String nickname;
     private Integer eloScore;
     private Integer creditScore;
+    private String role;
+
+    @JsonIgnore
+    public boolean isAdmin() {
+        return SysUser.ROLE_ADMIN.equals(this.role);
+    }
 }

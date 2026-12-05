@@ -59,6 +59,7 @@ public class GlobalExceptionHandler {
         return switch (code) {
             case PARAM_INVALID -> HttpStatus.BAD_REQUEST;
             case UNAUTHORIZED -> HttpStatus.UNAUTHORIZED;
+            case FORBIDDEN -> HttpStatus.FORBIDDEN;
             case NOT_FOUND -> HttpStatus.NOT_FOUND;
             case RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
             case DUPLICATE_REQUEST, SLOT_STOCK_INSUFFICIENT, CONCURRENT_CONFLICT,

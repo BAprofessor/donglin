@@ -19,6 +19,9 @@ public class SysUser {
     public static final String STATUS_ACTIVE = "ACTIVE";
     public static final String STATUS_DISABLED = "DISABLED";
 
+    public static final String ROLE_USER = "USER";
+    public static final String ROLE_ADMIN = "ADMIN";
+
     @TableId
     private Long id;
     private String username;
@@ -29,6 +32,7 @@ public class SysUser {
     private Integer creditScore;
     private BigDecimal balance;
     private String status;
+    private String role;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;
 }

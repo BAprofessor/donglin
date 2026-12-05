@@ -1,20 +1,15 @@
-import { reactive } from 'vue'
+import { computed, reactive } from 'vue'
 import { authApi } from '../api/donglin'
 import { TOKEN_KEY } from '../api/http'
-
-export const DEMO_USERS = [
-  { username: 'alice', nickname: '直拍横打小王', elo: 1650, credit: 110 },
-  { username: 'bob', nickname: '弧圈机器老李', elo: 1700, credit: 120 },
-  { username: 'carol', nickname: '削球防守小陈', elo: 1400, credit: 100 },
-  { username: 'dave', nickname: '长胶怪球手老赵', elo: 1850, credit: 105 },
-  { username: 'eve', nickname: '反手拧拉小周', elo: 1600, credit: 115 }
-]
 
 export const authState = reactive({
   token: localStorage.getItem(TOKEN_KEY) || '',
   user: null,
-  loading: false
+  loading: false,
+  initializing: false
 })
+
+export const isAdminUser = computed(() => authState.user?.role === 'ADMIN')
 
 export function clearAuth() {
   authState.token = ''
@@ -35,11 +30,25 @@ export async function loginWithCredentials(username, password) {
   }
 }
 
+export async function registerAccount(payload) {
+  authState.loading = true
+  try {
+    const res = await authApi.register(payload)
+    authState.token = res.token
+    localStorage.setItem(TOKEN_KEY, res.token)
+    await refreshMe()
+    return res
+  } finally {
+    authState.loading = false
+  }
+}
+
 export async function refreshMe() {
   if (!authState.token) {
     authState.user = null
     return null
   }
+  authState.initializing = true
   try {
     const me = await authApi.me()
     authState.user = me
@@ -47,6 +56,8 @@ export async function refreshMe() {
   } catch {
     clearAuth()
     return null
+  } finally {
+    authState.initializing = false
   }
 }
 

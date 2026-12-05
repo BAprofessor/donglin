@@ -181,6 +181,51 @@ public class BookingCoreService {
     }
 
     /**
+     * 管理员代客强制退订：支持取消任意未完成订单、全额退款（若已支付）并释放约球室与时段。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public BookingOrder cancelOrderByAdmin(Long orderId) {
+        BookingOrder order = orderMapper.selectById(orderId);
+        if (order == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "订单不存在");
+        }
+        String fromStatus = order.getStatus();
+        if (!BookingOrder.STATUS_PENDING_PAYMENT.equals(fromStatus)
+                && !BookingOrder.STATUS_MATCHING_PAID.equals(fromStatus)
+                && !BookingOrder.STATUS_BOOKED.equals(fromStatus)) {
+            throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "当前订单状态不允许取消: " + fromStatus);
+        }
+
+        int updated = orderMapper.updateStatusWithVersion(
+                orderId, fromStatus, BookingOrder.STATUS_USER_CANCELLED, order.getVersion());
+        if (updated == 0) {
+            throw new BusinessException(ErrorCode.CONCURRENT_CONFLICT, "订单状态发生并发变更");
+        }
+
+        if (BookingOrder.STATUS_BOOKED.equals(fromStatus)
+                || BookingOrder.STATUS_MATCHING_PAID.equals(fromStatus)) {
+            sysUserMapper.refundBalance(order.getUserId(), order.getTotalAmount());
+        }
+
+        if (BookingOrder.TYPE_MATCH_PLAY.equals(order.getOrderType())) {
+            matchPlayRoomMapper.markUserCancelledByHostOrderId(orderId);
+            MatchPlayRoom room = matchPlayRoomMapper.selectOne(
+                    new LambdaQueryWrapper<MatchPlayRoom>().eq(MatchPlayRoom::getHostOrderId, orderId));
+            if (room != null) {
+                matchPlayParticipantMapper.markAllRefunded(room.getId());
+            }
+        }
+
+        List<BookingOrderItem> items = orderItemMapper.selectList(
+                new LambdaQueryWrapper<BookingOrderItem>()
+                        .eq(BookingOrderItem::getOrderId, orderId)
+                        .eq(BookingOrderItem::getItemStatus, BookingOrderItem.ITEM_LOCKED)
+                        .orderByAsc(BookingOrderItem::getSlotId));
+        releaseItemsAndPublishEvents(order, items, SlotReleaseReason.USER_CANCELLED);
+        return orderMapper.selectById(orderId);
+    }
+
+    /**
      * 15 分钟延迟关单：PENDING_PAYMENT -> TIMEOUT_CLOSED，并触发 SLOT_RELEASED 顺序消息。
      */
     @Transactional(rollbackFor = Exception.class)

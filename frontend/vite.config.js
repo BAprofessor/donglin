@@ -23,7 +23,7 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    target: 'es2020',
+    target: process.env.VITE_NO_MINIFY === 'true' ? 'esnext' : 'es2020',
     minify: process.env.VITE_NO_MINIFY === 'true' ? false : 'esbuild',
     rollupOptions: {
       output: {

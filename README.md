@@ -22,8 +22,7 @@ docker compose build
 docker compose up -d
 ```
 - **前端界面（Nginx 容器）**：`http://127.0.0.1:8088/`
-- **Swagger / OpenAPI 文档**：`http://127.0.0.1:8088/swagger-ui.html`（或直连 `http://127.0.0.1:8082/swagger-ui.html`）
-- **测试账号**：`alice` / `bob` / `carol` / `dave` / `eve`，密码均为 `123456`
+- **账号体系**：支持新球友手机号注册；预置管理员 `admin / 123456`（管理后台可调控球桌状态、放号、全部订单与热门订单），预置球友 `alice` / `bob` / `carol` / `dave` / `eve`（密码均为 `123456`）
 - **停止并清理容器**：`docker compose down`（保留数据卷）或 `docker compose down -v`
 
 ## 3. 本地源码开发启动指南
@@ -50,9 +49,9 @@ sh mqadmin updateTopic -n 127.0.0.1:9876 -c DefaultCluster -t DONGLIN_WAITLIST_T
 ```powershell
 mvn spring-boot:run
 ```
-- 后端 API 默认端口：`8082`（Swagger / OpenAPI 文档：`http://127.0.0.1:8082/swagger-ui.html`）
-- 前端采用 **前后端分离 + Nginx 独立托管**（Docker 容器 `donglin-web` 监听 `8088`，反向代理 `/api/`、`/swagger-ui`、`/v3/api-docs` 至后端 `8082`）：`http://127.0.0.1:8088/`
-- 测试账号：`alice` / `bob` / `carol` / `dave` / `eve`，密码均为 `123456`。
+- 后端 API 默认端口：`8082`
+- 前端采用 **前后端分离 + Nginx 独立托管**（Docker 容器 `donglin-web` 监听 `8088`，反向代理 `/api/` 至后端 `8082`）：`http://127.0.0.1:8088/`
+- 账号说明：支持界面注册；管理员 `admin / 123456`，球友 `alice` / `bob` / `carol` / `dave` / `eve`（密码均为 `123456`）。
 
 ### 2.4 前端开发与 Nginx 打包
 前端工程位于 `frontend/`（Vue 3 + Vite + JavaScript + Element Plus）：

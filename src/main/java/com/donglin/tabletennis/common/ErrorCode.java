@@ -15,6 +15,7 @@ public enum ErrorCode {
     SUCCESS(0, "ok"),
     PARAM_INVALID(40001, "请求参数不合法"),
     UNAUTHORIZED(40101, "未登录或登录令牌已失效"),
+    FORBIDDEN(40301, "无权限执行该操作"),
     NOT_FOUND(40401, "目标资源不存在"),
     DUPLICATE_REQUEST(40901, "请勿重复提交请求"),
     SLOT_STOCK_INSUFFICIENT(40902, "所选球台或发球机时段库存不足"),

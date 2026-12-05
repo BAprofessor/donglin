@@ -15,6 +15,7 @@ public record UserProfileVO(
         Integer eloScore,
         Integer creditScore,
         BigDecimal balance,
-        String status
+        String status,
+        String role
 ) {
 }

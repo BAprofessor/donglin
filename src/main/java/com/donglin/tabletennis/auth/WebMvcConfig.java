@@ -7,7 +7,7 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * Web MVC 拦截器注册与开发跨域配置（先鉴权、再限流）。
+ * Web MVC 拦截器注册与跨域配置（先鉴权、再校验管理员权限、最后限流）。
  *
  * @author donglin
  */
@@ -16,6 +16,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebMvcConfig implements WebMvcConfigurer {
 
     private final AuthInterceptor authInterceptor;
+    private final AdminInterceptor adminInterceptor;
     private final RateLimitInterceptor rateLimitInterceptor;
 
     @Override
@@ -24,6 +25,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .addPathPatterns("/api/**")
                 .excludePathPatterns(
                         "/api/auth/login",
+                        "/api/auth/register",
                         "/api/venues/**",
                         "/api/slots/available/**",
                         "/api/slots/timeline",
@@ -31,9 +33,13 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 )
                 .order(1);
 
+        registry.addInterceptor(adminInterceptor)
+                .addPathPatterns("/api/admin/**", "/api/slots/generate")
+                .order(2);
+
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/api/**")
-                .order(2);
+                .order(3);
     }
 
     @Override

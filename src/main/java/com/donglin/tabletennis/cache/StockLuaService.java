@@ -127,6 +127,13 @@ public class StockLuaService {
         stringRedisTemplate.execute(RESTORE_IF_PRESENT_SCRIPT, List.of(RedisKeyConstants.slotStockKey(venueId, slotId)));
     }
 
+    public void syncSlotStock(long venueId, long slotId, int availableStock) {
+        stringRedisTemplate.opsForValue().set(
+                RedisKeyConstants.slotStockKey(venueId, slotId),
+                String.valueOf(Math.max(0, availableStock)),
+                Duration.ofDays(8));
+    }
+
     public void decrStockIfPresent(long venueId, long slotId) {
         stringRedisTemplate.execute(DECR_IF_PRESENT_SCRIPT, List.of(RedisKeyConstants.slotStockKey(venueId, slotId)));
     }

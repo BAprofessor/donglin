@@ -1,70 +1,78 @@
 <template>
   <el-config-provider :locale="zhCn">
-    <div class="app-shell">
-      <TopBar :venue="currentVenue" @user-changed="onUserChanged" />
+    <div v-if="!authState.token" class="app-shell">
+      <AuthView :venue="currentVenue" @authenticated="onAuthenticated" />
+    </div>
 
-      <main class="main-container">
-        <el-alert
-          v-if="!authState.token"
-          type="info"
-          show-icon
-          :closable="false"
-          style="margin-bottom: 14px"
-        >
-          <template #title>
-            当前为访客浏览模式（可查看时间轴与 BitMap 位图检索）。
-            <el-button type="primary" size="small" style="margin-left: 10px" @click="quickLoginAlice">
-              一键以 alice (ELO 1650) 登录体验完整链路
-            </el-button>
-          </template>
-        </el-alert>
+    <div v-else class="app-shell">
+      <AppHeader
+        :venue="currentVenue"
+        :active-tab="activeTab"
+        :active-space="activeSpace"
+        @change-tab="onChangeTab"
+        @switch-space="onSwitchSpace"
+        @open-profile="profileOpen = true"
+        @logged-out="onLoggedOut"
+      />
 
-        <el-tabs v-model="activeTab" type="border-card" @tab-change="onTabChange">
-          <el-tab-pane label="球台预订与 BitMap 检索" name="board">
-            <BookingBoard
-              ref="boardRef"
-              :venue-id="venueId"
-              @order-updated="onOrderUpdated"
-              @create-match-with-slots="onCreateMatchWithSlots"
-            />
-          </el-tab-pane>
+      <main class="page-wrap">
+        <AdminConsoleView
+          v-if="isAdminUser && activeSpace === 'admin'"
+          :venue-id="venueId"
+        />
 
-          <el-tab-pane label="积分约球广场" name="matchplay">
-            <MatchPlayPlaza
-              ref="matchRef"
-              :venue-id="venueId"
-              @room-changed="onRoomChanged"
-            />
-          </el-tab-pane>
+        <template v-else>
+          <BookingView
+            v-show="activeTab === 'booking'"
+            ref="bookingRef"
+            :venue-id="venueId"
+            @order-updated="onOrderUpdated"
+            @create-match-with-slots="onCreateMatchWithSlots"
+          />
 
-          <el-tab-pane label="我的订单与候补" name="orders">
-            <MyOrdersAndWaitlist
-              ref="ordersRef"
-              @data-changed="onOrdersDataChanged"
-            />
-          </el-tab-pane>
-        </el-tabs>
+          <MatchPlazaView
+            v-show="activeTab === 'matchplay'"
+            ref="matchRef"
+            :venue-id="venueId"
+            @room-changed="onRoomChanged"
+          />
+
+          <MyOrdersView
+            v-if="activeTab === 'orders'"
+            ref="ordersRef"
+            @data-changed="onOrdersDataChanged"
+          />
+        </template>
       </main>
+
+      <ProfileDrawer
+        v-model="profileOpen"
+        @logged-out="onLoggedOut"
+      />
     </div>
   </el-config-provider>
 </template>
 
 <script setup>
 import { nextTick, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import TopBar from './components/TopBar.vue'
-import BookingBoard from './components/BookingBoard.vue'
-import MatchPlayPlaza from './components/MatchPlayPlaza.vue'
-import MyOrdersAndWaitlist from './components/MyOrdersAndWaitlist.vue'
+import AppHeader from './components/AppHeader.vue'
+import ProfileDrawer from './components/ProfileDrawer.vue'
+import AuthView from './views/AuthView.vue'
+import BookingView from './views/BookingView.vue'
+import MatchPlazaView from './views/MatchPlazaView.vue'
+import MyOrdersView from './views/MyOrdersView.vue'
+import AdminConsoleView from './views/AdminConsoleView.vue'
 import { venueApi } from './api/donglin'
-import { authState, loginWithCredentials, refreshMe } from './stores/auth'
+import { authState, isAdminUser, refreshMe } from './stores/auth'
 
 const venueId = ref(1)
 const currentVenue = ref(null)
-const activeTab = ref('board')
+const activeTab = ref('booking')
+const activeSpace = ref('player')
+const profileOpen = ref(false)
 
-const boardRef = ref(null)
+const bookingRef = ref(null)
 const matchRef = ref(null)
 const ordersRef = ref(null)
 
@@ -73,20 +81,39 @@ async function loadVenue() {
     const detail = await venueApi.detail(venueId.value)
     currentVenue.value = detail?.venue || null
   } catch {
-    // 忽略初次异常
+    // 忽略初次加载失败
   }
 }
 
-async function quickLoginAlice() {
-  await loginWithCredentials('alice', '123456')
-  ElMessage.success('已登录直拍横打小王 (alice)')
-  onUserChanged()
+function syncDefaultSpace() {
+  activeSpace.value = isAdminUser.value ? 'admin' : 'player'
+  activeTab.value = 'booking'
 }
 
-function onUserChanged() {
-  boardRef.value?.loadGrid()
+function onAuthenticated() {
+  syncDefaultSpace()
+  bookingRef.value?.loadGrid()
   matchRef.value?.loadRooms()
-  ordersRef.value?.loadAll()
+}
+
+function onLoggedOut() {
+  activeSpace.value = 'player'
+  activeTab.value = 'booking'
+  profileOpen.value = false
+}
+
+function onChangeTab(tab) {
+  activeTab.value = tab
+  if (tab === 'booking') bookingRef.value?.loadGrid()
+  if (tab === 'matchplay') matchRef.value?.loadRooms()
+  if (tab === 'orders') ordersRef.value?.loadAll()
+}
+
+function onSwitchSpace(space) {
+  activeSpace.value = space
+  if (space === 'player') {
+    nextTick(() => bookingRef.value?.loadGrid())
+  }
 }
 
 function onOrderUpdated() {
@@ -94,12 +121,12 @@ function onOrderUpdated() {
 }
 
 function onRoomChanged() {
-  boardRef.value?.loadGrid()
+  bookingRef.value?.loadGrid()
   ordersRef.value?.loadAll()
 }
 
 function onOrdersDataChanged() {
-  boardRef.value?.loadGrid()
+  bookingRef.value?.loadGrid()
 }
 
 async function onCreateMatchWithSlots(payload) {
@@ -108,21 +135,8 @@ async function onCreateMatchWithSlots(payload) {
   matchRef.value?.openWithSlots(payload)
 }
 
-function onTabChange(name) {
-  if (name === 'board') boardRef.value?.loadGrid()
-  if (name === 'matchplay') matchRef.value?.loadRooms()
-  if (name === 'orders') ordersRef.value?.loadAll()
-}
-
 onMounted(async () => {
   await Promise.all([loadVenue(), refreshMe()])
+  syncDefaultSpace()
 })
 </script>
-
-<style scoped>
-:deep(.el-tabs--border-card) {
-  border-radius: 12px;
-  overflow: hidden;
-  border-color: #e2e8f0;
-}
-</style>

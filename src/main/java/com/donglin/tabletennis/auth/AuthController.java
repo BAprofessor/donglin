@@ -12,12 +12,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 用户认证接口。
+ * 用户认证、注册与个人资料接口。
  *
  * @author donglin
  */
@@ -32,17 +33,40 @@ public class AuthController {
 
     private final AuthService authService;
 
-    @Operation(summary = "球友登录获取 Bearer Token")
+    @Operation(summary = "球友或管理员登录获取 Bearer Token")
     @PostMapping("/login")
     public ApiResponse<AuthService.LoginResponse> login(@Valid @RequestBody LoginRequest req) {
         return ApiResponse.ok(authService.login(req.getUsername(), req.getPassword()));
     }
 
-    @Operation(summary = "获取当前登录球友积分、信用分与余额")
+    @Operation(summary = "注册新球友账号并自动登录")
+    @RateLimit(scope = "register", windowSeconds = 60, maxRequests = 10, dimension = RateLimit.LimitDimension.IP)
+    @PostMapping("/register")
+    public ApiResponse<AuthService.LoginResponse> register(@Valid @RequestBody RegisterRequest req) {
+        return ApiResponse.ok(authService.register(
+                req.getUsername(), req.getPhone(), req.getPassword(), req.getNickname()));
+    }
+
+    @Operation(summary = "获取当前登录球友个人档案")
     @GetMapping("/me")
     public ApiResponse<UserProfileVO> me() {
         LoginUser current = UserContext.requireUser();
         return ApiResponse.ok(authService.currentUserDetail(current.getUserId()));
+    }
+
+    @Operation(summary = "修改个人资料（昵称与手机号）")
+    @PutMapping("/profile")
+    public ApiResponse<UserProfileVO> updateProfile(@Valid @RequestBody UpdateProfileRequest req) {
+        LoginUser current = UserContext.requireUser();
+        return ApiResponse.ok(authService.updateProfile(current.getUserId(), req.getNickname(), req.getPhone()));
+    }
+
+    @Operation(summary = "修改登录密码")
+    @PostMapping("/password")
+    public ApiResponse<Void> changePassword(@Valid @RequestBody ChangePasswordRequest req) {
+        LoginUser current = UserContext.requireUser();
+        authService.changePassword(current.getUserId(), req.getOldPassword(), req.getNewPassword());
+        return ApiResponse.ok();
     }
 
     @Operation(summary = "退出登录")
@@ -67,5 +91,32 @@ public class AuthController {
         private String username;
         @NotBlank(message = "密码不能为空")
         private String password;
+    }
+
+    @Data
+    public static class RegisterRequest {
+        @NotBlank(message = "用户名不能为空")
+        private String username;
+        @NotBlank(message = "手机号不能为空")
+        private String phone;
+        @NotBlank(message = "密码不能为空")
+        private String password;
+        private String nickname;
+    }
+
+    @Data
+    public static class UpdateProfileRequest {
+        @NotBlank(message = "昵称不能为空")
+        private String nickname;
+        @NotBlank(message = "手机号不能为空")
+        private String phone;
+    }
+
+    @Data
+    public static class ChangePasswordRequest {
+        @NotBlank(message = "原密码不能为空")
+        private String oldPassword;
+        @NotBlank(message = "新密码不能为空")
+        private String newPassword;
     }
 }

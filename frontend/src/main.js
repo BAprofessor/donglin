@@ -1,11 +1,16 @@
 import { createApp } from 'vue'
 import {
   ElAlert,
+  ElAvatar,
+  ElBadge,
   ElButton,
+  ElCard,
   ElCheckbox,
   ElConfigProvider,
   ElDatePicker,
   ElDialog,
+  ElDivider,
+  ElDrawer,
   ElDropdown,
   ElDropdownItem,
   ElDropdownMenu,
@@ -15,29 +20,52 @@ import {
   ElIcon,
   ElInput,
   ElInputNumber,
-  ElLink,
   ElLoading,
   ElOption,
+  ElPopconfirm,
   ElProgress,
   ElRadio,
   ElRadioButton,
   ElRadioGroup,
+  ElSegmented,
   ElSelect,
   ElSwitch,
   ElTabPane,
   ElTable,
   ElTableColumn,
   ElTabs,
-  ElTag
+  ElTag,
+  ElTooltip
 } from 'element-plus'
 import 'element-plus/dist/index.css'
 import {
   ArrowDown,
-  Document,
-  MagicStick,
+  Calendar,
+  Check,
+  Clock,
+  Close,
+  DataBoard,
+  Edit,
+  Grid,
+  Key,
+  Location,
+  Lock,
+  Monitor,
+  Odometer,
+  Phone,
   Plus,
   Refresh,
-  Search
+  Search,
+  Setting,
+  Star,
+  SwitchButton,
+  Tickets,
+  TrendCharts,
+  Trophy,
+  User,
+  UserFilled,
+  View,
+  Warning
 } from '@element-plus/icons-vue'
 import './styles/theme.css'
 import App from './App.vue'
@@ -46,11 +74,16 @@ const app = createApp(App)
 
 const components = [
   ElAlert,
+  ElAvatar,
+  ElBadge,
   ElButton,
+  ElCard,
   ElCheckbox,
   ElConfigProvider,
   ElDatePicker,
   ElDialog,
+  ElDivider,
+  ElDrawer,
   ElDropdown,
   ElDropdownItem,
   ElDropdownMenu,
@@ -60,20 +93,22 @@ const components = [
   ElIcon,
   ElInput,
   ElInputNumber,
-  ElLink,
   ElLoading,
   ElOption,
+  ElPopconfirm,
   ElProgress,
   ElRadio,
   ElRadioButton,
   ElRadioGroup,
+  ElSegmented,
   ElSelect,
   ElSwitch,
   ElTabPane,
   ElTable,
   ElTableColumn,
   ElTabs,
-  ElTag
+  ElTag,
+  ElTooltip
 ]
 for (const comp of components) {
   app.use(comp)
@@ -81,11 +116,32 @@ for (const comp of components) {
 
 const usedIcons = {
   ArrowDown,
-  Document,
-  MagicStick,
+  Calendar,
+  Check,
+  Clock,
+  Close,
+  DataBoard,
+  Edit,
+  Grid,
+  Key,
+  Location,
+  Lock,
+  Monitor,
+  Odometer,
+  Phone,
   Plus,
   Refresh,
-  Search
+  Search,
+  Setting,
+  Star,
+  SwitchButton,
+  Tickets,
+  TrendCharts,
+  Trophy,
+  User,
+  UserFilled,
+  View,
+  Warning
 }
 for (const [key, component] of Object.entries(usedIcons)) {
   app.component(key, component)
