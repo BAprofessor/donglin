@@ -23,10 +23,12 @@ public class BookingOrderItem {
     @TableId(type = IdType.AUTO)
     private Long id;
     private Long orderId;
+    private Long userId;
     private Long slotId;
     private Long tableId;
     private LocalDate bookingDate;
     private Integer slotIndex;
     private BigDecimal price;
     private String itemStatus;
+    private Long robotLimitSlotId;
 }

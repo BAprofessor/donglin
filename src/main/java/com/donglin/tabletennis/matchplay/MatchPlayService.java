@@ -99,6 +99,9 @@ public class MatchPlayService {
             if (!Objects.equals(slot.getVenueId(), venueId)) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "不允许跨球馆混合下单");
             }
+            if (PingpongTableSlot.RESOURCE_ROBOT.equals(slot.getResourceType())) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "积分约球仅支持选择球台，不能包含共享发球机");
+            }
         }
         List<PingpongTableSlot> tableSlots = slots.stream()
                 .filter(s -> PingpongTableSlot.RESOURCE_TABLE.equals(s.getResourceType()))
@@ -160,12 +163,14 @@ public class MatchPlayService {
         for (PingpongTableSlot slot : slots) {
             BookingOrderItem item = new BookingOrderItem();
             item.setOrderId(orderId);
+            item.setUserId(userId);
             item.setSlotId(slot.getId());
             item.setTableId(slot.getTableId());
             item.setBookingDate(slot.getBookingDate());
             item.setSlotIndex(slot.getSlotIndex());
             item.setPrice(slot.getPrice());
             item.setItemStatus(BookingOrderItem.ITEM_LOCKED);
+            item.setRobotLimitSlotId(null);
             orderItemMapper.insert(item);
         }
 

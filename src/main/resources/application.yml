@@ -48,3 +48,8 @@ donglin:
     reconcile-days: 7
   auth:
     token-ttl-hours: 24
+  slot:
+    auto-generate-enabled: true
+    auto-generate-ahead-days: 3
+    auto-generate-hot: true
+    auto-generate-cron: "0 5 0 * * ?"

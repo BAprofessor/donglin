@@ -9,6 +9,7 @@ public final class BookingProgressConstants {
 
     public static final String FIELD_STATUS = "status";
     public static final String FIELD_ORDER_ID = "orderId";
+    public static final String FIELD_REASON = "reason";
 
     public static final String STATUS_PROCESSING = "PROCESSING";
     public static final String STATUS_SUCCESS = "SUCCESS";

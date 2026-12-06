@@ -93,14 +93,17 @@ CREATE TABLE IF NOT EXISTS booking_order (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='预订主订单表';
 
 CREATE TABLE IF NOT EXISTS booking_order_item (
-    id           BIGINT        PRIMARY KEY AUTO_INCREMENT,
-    order_id     BIGINT        NOT NULL COMMENT '关联主订单ID',
-    slot_id      BIGINT        NOT NULL COMMENT '关联时间槽ID',
-    table_id     BIGINT        NOT NULL COMMENT '球台ID',
-    booking_date DATE          NOT NULL,
-    slot_index   TINYINT       NOT NULL,
-    price        DECIMAL(10,2) NOT NULL,
-    item_status  VARCHAR(20)   NOT NULL DEFAULT 'LOCKED' COMMENT 'LOCKED/RELEASED',
+    id                  BIGINT        PRIMARY KEY AUTO_INCREMENT,
+    order_id            BIGINT        NOT NULL COMMENT '关联主订单ID',
+    user_id             BIGINT        NULL COMMENT '冗余下单用户ID(用于资源限购唯一约束)',
+    slot_id             BIGINT        NOT NULL COMMENT '关联时间槽ID',
+    table_id            BIGINT        NOT NULL COMMENT '球台ID',
+    booking_date        DATE          NOT NULL,
+    slot_index          TINYINT       NOT NULL,
+    price               DECIMAL(10,2) NOT NULL,
+    item_status         VARCHAR(20)   NOT NULL DEFAULT 'LOCKED' COMMENT 'LOCKED/RELEASED',
+    robot_limit_slot_id BIGINT        NULL COMMENT '发球机活跃占用槽位ID(仅ROBOT且LOCKED时等于slot_id，释放后置NULL)',
+    UNIQUE KEY uk_user_robot_slot_active (user_id, robot_limit_slot_id),
     KEY idx_order_id (order_id),
     KEY idx_slot_id (slot_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='连场预订时段明细表';

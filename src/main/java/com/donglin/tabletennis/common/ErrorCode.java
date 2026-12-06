@@ -24,6 +24,7 @@ public enum ErrorCode {
     ELO_SCORE_NOT_MATCH(40905, "当前业余积分不在约球局限定区间内"),
     WAITLIST_ALREADY_EXISTS(40906, "您已在该时段候补队列中"),
     BALANCE_INSUFFICIENT(40907, "账户余额不足"),
+    ROBOT_LIMIT_EXCEEDED(40908, "同一时段共享发球机每人限租1台，请勿重复预订"),
     RATE_LIMITED(42901, "请求过于频繁，请稍后再试"),
     SYSTEM_ERROR(50000, "系统内部异常");
 

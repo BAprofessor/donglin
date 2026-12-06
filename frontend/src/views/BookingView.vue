@@ -253,7 +253,7 @@
         />
         <el-alert
           v-else-if="asyncResult.status === 'FAILED'"
-          title="很抱歉，该时段已被其他球友抢先锁定，请重新选台。"
+          :title="asyncResult.reason || '很抱歉，该时段已被其他球友抢先锁定，请重新选台。'"
           type="error"
           :closable="false"
           show-icon
@@ -365,7 +365,8 @@ const asyncResult = reactive({
   requestId: '',
   status: '',
   orderId: null,
-  orderNo: ''
+  orderNo: '',
+  reason: ''
 })
 let pollTimer = null
 
@@ -388,9 +389,9 @@ const hasHotSelected = computed(() =>
 )
 
 const canCreateMatchFromSelection = computed(() => {
-  const courtSlots = selectedList.value.filter((s) => s.tableType !== 'ROBOT')
-  if (courtSlots.length === 0) return false
-  return new Set(courtSlots.map((s) => s.tableId)).size === 1
+  if (selectedList.value.length === 0) return false
+  if (selectedList.value.some((s) => s.tableType === 'ROBOT')) return false
+  return new Set(selectedList.value.map((s) => s.tableId)).size === 1
 })
 
 const asyncTagType = computed(() => {
@@ -586,6 +587,7 @@ async function submitBooking() {
       asyncResult.status = res.status
       asyncResult.orderId = res.orderId
       asyncResult.orderNo = res.orderNo || ''
+      asyncResult.reason = ''
       asyncDialogVisible.value = true
       startPolling(res.requestId)
     }
@@ -605,6 +607,7 @@ function startPolling(requestId) {
       asyncResult.status = st.status
       asyncResult.orderId = st.orderId
       asyncResult.orderNo = st.orderNo || ''
+      asyncResult.reason = st.reason || ''
       if (st.status !== 'PROCESSING' || tries >= 25) {
         if (st.status === 'PROCESSING' && tries >= 25) {
           asyncPollTimedOut.value = true

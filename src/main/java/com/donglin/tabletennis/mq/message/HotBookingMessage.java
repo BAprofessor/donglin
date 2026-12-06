@@ -20,4 +20,9 @@ public class HotBookingMessage {
     private Long userId;
     private Long venueId;
     private List<Long> sortedSlotIds;
+    private List<Long> robotSlotIds;
+
+    public HotBookingMessage(String requestId, Long userId, Long venueId, List<Long> sortedSlotIds) {
+        this(requestId, userId, venueId, sortedSlotIds, List.of());
+    }
 }

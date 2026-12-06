@@ -278,12 +278,14 @@ public class BookingCoreService {
 
         BookingOrderItem item = new BookingOrderItem();
         item.setOrderId(orderId);
+        item.setUserId(userId);
         item.setSlotId(slot.getId());
         item.setTableId(slot.getTableId());
         item.setBookingDate(slot.getBookingDate());
         item.setSlotIndex(slot.getSlotIndex());
         item.setPrice(amount);
         item.setItemStatus(BookingOrderItem.ITEM_LOCKED);
+        item.setRobotLimitSlotId(null);
         orderItemMapper.insert(item);
         return order;
     }
@@ -336,22 +338,36 @@ public class BookingCoreService {
             throw new BusinessException(ErrorCode.DUPLICATE_REQUEST, "该请求已生成订单，请勿重复提交");
         }
 
+        List<Long> robotSlotIds = new java.util.ArrayList<>();
         for (PingpongTableSlot slot : slots) {
+            boolean isRobot = PingpongTableSlot.RESOURCE_ROBOT.equals(slot.getResourceType());
             BookingOrderItem item = new BookingOrderItem();
             item.setOrderId(orderId);
+            item.setUserId(userId);
             item.setSlotId(slot.getId());
             item.setTableId(slot.getTableId());
             item.setBookingDate(slot.getBookingDate());
             item.setSlotIndex(slot.getSlotIndex());
             item.setPrice(slot.getPrice());
             item.setItemStatus(BookingOrderItem.ITEM_LOCKED);
-            orderItemMapper.insert(item);
+            item.setRobotLimitSlotId(isRobot ? slot.getId() : null);
+            try {
+                orderItemMapper.insert(item);
+            } catch (DuplicateKeyException ex) {
+                throw new BusinessException(ErrorCode.ROBOT_LIMIT_EXCEEDED);
+            }
+            if (isRobot) {
+                robotSlotIds.add(slot.getId());
+            }
         }
 
         long deliverAt = System.currentTimeMillis() + Duration.ofMinutes(PAYMENT_TIMEOUT_MINUTES).toMillis();
         mqProducerService.runAfterCommit(() -> {
             if (syncPath) {
                 stockLuaService.decrStocksIfPresent(venueId, sortedSlotIds);
+                if (!robotSlotIds.isEmpty()) {
+                    stockLuaService.markRobotLimitOwned(venueId, userId, requestId, robotSlotIds);
+                }
             }
             slotBitmapService.setSlotsOccupied(slots, true);
             try {
@@ -374,9 +390,19 @@ public class BookingCoreService {
 
     private void releaseItemsAndPublishEvents(
             BookingOrder order, List<BookingOrderItem> items, String reason) {
+        List<Long> robotSlotIds = items.stream()
+                .map(BookingOrderItem::getRobotLimitSlotId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
         orderItemMapper.releaseItemsByOrderId(order.getId());
 
         mqProducerService.runAfterCommit(() -> {
+            if (!robotSlotIds.isEmpty()) {
+                stockLuaService.releaseRobotLimitIfOwned(
+                        order.getVenueId(), order.getUserId(), order.getRequestId(), robotSlotIds);
+            }
             for (BookingOrderItem item : items) {
                 String eventId = order.getOrderNo() + "_" + item.getSlotId() + "_" + reason;
                 mqProducerService.sendSlotReleasedOrderly(new SlotReleasedMessage(

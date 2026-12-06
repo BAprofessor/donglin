@@ -171,6 +171,26 @@ class MatchPlayServiceTest {
         verify(orderMapper).updateStatus(700L, BookingOrder.STATUS_MATCHING_PAID, BookingOrder.STATUS_BOOKED);
     }
 
+    @Test
+    void createMatchRoomRejectsRobotSlot() {
+        SysUser host = user(1001L, 1650);
+        LocalDate tomorrow = LocalDate.now().plusDays(1);
+        PingpongTableSlot courtSlot = slot(803L, tomorrow, LocalTime.of(19, 0));
+        PingpongTableSlot robotSlot = slot(903L, tomorrow, LocalTime.of(19, 0));
+        robotSlot.setTableId(100L);
+        robotSlot.setResourceType(PingpongTableSlot.RESOURCE_ROBOT);
+
+        when(sysUserMapper.selectById(1001L)).thenReturn(host);
+        when(slotMapper.selectOrderedByIds(List.of(803L, 903L))).thenReturn(List.of(courtSlot, robotSlot));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> matchPlayService.createMatchRoom(
+                        1001L, "m-req-robot", 1L, List.of(803L, 903L), 1550, 1750, 2));
+        assertEquals(ErrorCode.PARAM_INVALID, ex.getErrorCode());
+        verify(slotMapper, never()).batchDeductStock(any());
+        verify(sysUserMapper, never()).deductBalance(anyLong(), any());
+    }
+
     private SysUser user(Long id, int elo) {
         SysUser u = new SysUser();
         u.setId(id);

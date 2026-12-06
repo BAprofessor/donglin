@@ -36,7 +36,8 @@ public class PreDeductReconcileTask {
     private static final long FIXED_DELAY_MS = 30_000L;
     private static final long INITIAL_DELAY_MS = 30_000L;
     private static final long MILLIS_PER_SECOND = 1_000L;
-    private static final int LOG_VALUE_PARTS = 2;
+    private static final int LEGACY_LOG_VALUE_PARTS = 2;
+    private static final int FULL_LOG_VALUE_PARTS = 4;
 
     private final VenueMapper venueMapper;
     private final StringRedisTemplate stringRedisTemplate;
@@ -76,8 +77,8 @@ public class PreDeductReconcileTask {
             String requestId = String.valueOf(entry.getKey());
             try {
                 String value = String.valueOf(entry.getValue());
-                String[] parts = value.split("\\|");
-                if (parts.length != LOG_VALUE_PARTS) {
+                String[] parts = value.split("\\|", -1);
+                if (parts.length < LEGACY_LOG_VALUE_PARTS) {
                     continue;
                 }
                 long deductTs = Long.parseLong(parts[1]);
@@ -90,6 +91,16 @@ public class PreDeductReconcileTask {
                         .map(Long::parseLong)
                         .sorted()
                         .toList();
+                Long userId = (parts.length >= FULL_LOG_VALUE_PARTS && !parts[2].isBlank())
+                        ? Long.parseLong(parts[2])
+                        : null;
+                List<Long> robotSlotIds = (parts.length >= FULL_LOG_VALUE_PARTS && !parts[3].isBlank())
+                        ? Arrays.stream(parts[3].split(","))
+                                .filter(s -> !s.isBlank())
+                                .map(Long::parseLong)
+                                .sorted()
+                                .toList()
+                        : List.of();
 
                 Long existingCount = bookingOrderMapper.selectCount(
                         new LambdaQueryWrapper<BookingOrder>().eq(BookingOrder::getRequestId, requestId));
@@ -108,9 +119,10 @@ public class PreDeductReconcileTask {
                         MqConsumeRecord.STATUS_ABORTED_BY_RECONCILE);
                 if (claimed) {
                     boolean compensated = stockLuaService.compensate(
-                            venueId, requestId, slotIds, BookingProgressConstants.STATUS_FAILED);
-                    log.warn("Reconciled orphan pre-deduct log: venueId={}, requestId={}, compensated={}, slots={}",
-                            venueId, requestId, compensated, slotIds);
+                            venueId, userId, requestId, slotIds, robotSlotIds,
+                            BookingProgressConstants.STATUS_FAILED, "系统对账已释放超时占位");
+                    log.warn("Reconciled orphan pre-deduct log: venueId={}, requestId={}, compensated={}, slots={}, robotSlots={}",
+                            venueId, requestId, compensated, slotIds, robotSlotIds);
                 } else {
                     // 已被消费或已被拦截，仅清理残余流水
                     stockLuaService.removePreDeductLog(venueId, requestId);

@@ -4,6 +4,7 @@ import com.donglin.tabletennis.auth.entity.SysUser;
 import com.donglin.tabletennis.auth.mapper.SysUserMapper;
 import com.donglin.tabletennis.booking.mapper.BookingOrderItemMapper;
 import com.donglin.tabletennis.booking.mapper.BookingOrderMapper;
+import com.donglin.tabletennis.cache.SlotMetaCacheService;
 import com.donglin.tabletennis.cache.StockLuaService;
 import com.donglin.tabletennis.cache.VenueCacheService;
 import com.donglin.tabletennis.common.BusinessException;
@@ -52,6 +53,8 @@ class AdminServiceTest {
     @Mock
     private VenueCacheService venueCacheService;
     @Mock
+    private SlotMetaCacheService slotMetaCacheService;
+    @Mock
     private SlotBitmapService slotBitmapService;
     @Mock
     private StockLuaService stockLuaService;
@@ -64,7 +67,7 @@ class AdminServiceTest {
     void setUp() {
         adminService = new AdminService(
                 orderMapper, orderItemMapper, tableMapper, slotMapper, userMapper,
-                waitlistMapper, roomMapper, venueCacheService, slotBitmapService,
+                waitlistMapper, roomMapper, venueCacheService, slotMetaCacheService, slotBitmapService,
                 stockLuaService, mqProducerService);
     }
 
@@ -116,6 +119,7 @@ class AdminServiceTest {
         assertEquals(PingpongTableSlot.STATUS_OFFLINE, updated.getStatus());
         assertEquals(0, updated.getAvailableStock());
         verify(stockLuaService).syncSlotStock(1L, 500L, 0);
+        verify(slotMetaCacheService).cacheSlot(updated);
         verify(slotBitmapService).setSlotOccupied(1L, slot.getBookingDate(), 1L, 20, true);
     }
 

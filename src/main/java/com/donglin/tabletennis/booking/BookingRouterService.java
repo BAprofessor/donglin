@@ -5,18 +5,19 @@ import com.donglin.tabletennis.booking.entity.BookingOrder;
 import com.donglin.tabletennis.booking.entity.BookingOrderItem;
 import com.donglin.tabletennis.booking.mapper.BookingOrderItemMapper;
 import com.donglin.tabletennis.booking.mapper.BookingOrderMapper;
+import com.donglin.tabletennis.cache.SlotMetaCacheService;
 import com.donglin.tabletennis.cache.StockLuaService;
 import com.donglin.tabletennis.common.BusinessException;
 import com.donglin.tabletennis.common.ErrorCode;
 import com.donglin.tabletennis.mq.MqProducerService;
 import com.donglin.tabletennis.mq.message.HotBookingMessage;
 import com.donglin.tabletennis.slot.entity.PingpongTableSlot;
-import com.donglin.tabletennis.slot.mapper.PingpongTableSlotMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -31,7 +32,7 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class BookingRouterService {
 
-    private final PingpongTableSlotMapper slotMapper;
+    private final SlotMetaCacheService slotMetaCacheService;
     private final BookingOrderMapper orderMapper;
     private final BookingOrderItemMapper orderItemMapper;
     private final StockLuaService stockLuaService;
@@ -40,27 +41,31 @@ public class BookingRouterService {
 
     public BookingSubmitResult submitBooking(Long userId, String requestId, Long venueId, List<Long> rawSlotIds) {
         List<Long> sortedSlotIds = BookingCoreService.normalizeAndSortSlotIds(rawSlotIds);
-        List<PingpongTableSlot> slots = slotMapper.selectOrderedByIds(sortedSlotIds);
+        List<SlotMetaCacheService.SlotMeta> slots = slotMetaCacheService.getSlotMetas(sortedSlotIds);
         if (slots.size() != sortedSlotIds.size()) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "部分所选时间槽不存在");
         }
 
         boolean hotAsync = false;
         LocalDateTime now = LocalDateTime.now();
-        for (PingpongTableSlot slot : slots) {
-            if (!Objects.equals(slot.getVenueId(), venueId)) {
+        List<Long> sortedRobotSlotIds = new ArrayList<>();
+        for (SlotMetaCacheService.SlotMeta slot : slots) {
+            if (!Objects.equals(slot.venueId(), venueId)) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "不允许跨球馆混合下单");
             }
-            if (LocalDateTime.of(slot.getBookingDate(), slot.getStartTime()).isBefore(now)) {
+            if (LocalDateTime.of(slot.bookingDate(), slot.startTime()).isBefore(now)) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "不允许预订已开始的时段");
             }
-            if (PingpongTableSlot.MODE_HOT_ASYNC.equals(slot.getBookingMode())) {
+            if (PingpongTableSlot.RESOURCE_ROBOT.equals(slot.resourceType())) {
+                sortedRobotSlotIds.add(slot.slotId());
+            }
+            if (PingpongTableSlot.MODE_HOT_ASYNC.equals(slot.bookingMode())) {
                 hotAsync = true;
             }
         }
 
         if (hotAsync) {
-            return submitHotAsync(userId, requestId, venueId, sortedSlotIds);
+            return submitHotAsync(userId, requestId, venueId, sortedSlotIds, sortedRobotSlotIds);
         }
 
         BookingOrder order = bookingCoreService.createFullRentOrderInTx(requestId, userId, venueId, sortedSlotIds);
@@ -73,10 +78,14 @@ public class BookingRouterService {
                 "预订成功，请在15分钟内完成支付");
     }
 
-    private BookingSubmitResult submitHotAsync(Long userId, String requestId, Long venueId, List<Long> sortedSlotIds) {
-        long luaRes = stockLuaService.preDeduct(venueId, requestId, sortedSlotIds);
+    private BookingSubmitResult submitHotAsync(
+            Long userId, String requestId, Long venueId, List<Long> sortedSlotIds, List<Long> sortedRobotSlotIds) {
+        long luaRes = stockLuaService.preDeduct(venueId, userId, requestId, sortedSlotIds, sortedRobotSlotIds);
         if (luaRes == 0L) {
             throw new BusinessException(ErrorCode.DUPLICATE_REQUEST);
+        }
+        if (luaRes < StockLuaService.ROBOT_LIMIT_ERROR_BASE) {
+            throw new BusinessException(ErrorCode.ROBOT_LIMIT_EXCEEDED, "同一时段共享发球机每人限租1台，请勿重复预订");
         }
         if (luaRes < 0L) {
             throw new BusinessException(ErrorCode.SLOT_STOCK_INSUFFICIENT,
@@ -84,11 +93,14 @@ public class BookingRouterService {
         }
 
         try {
-            mqProducerService.sendHotBooking(new HotBookingMessage(requestId, userId, venueId, sortedSlotIds));
+            mqProducerService.sendHotBooking(
+                    new HotBookingMessage(requestId, userId, venueId, sortedSlotIds, sortedRobotSlotIds));
         } catch (Exception ex) {
             log.error("Failed to send HOT_CREATE MQ after Lua pre-deduct, compensating Redis: requestId={}",
                     requestId, ex);
-            stockLuaService.compensate(venueId, requestId, sortedSlotIds, BookingProgressConstants.STATUS_FAILED);
+            stockLuaService.compensate(
+                    venueId, userId, requestId, sortedSlotIds, sortedRobotSlotIds,
+                    BookingProgressConstants.STATUS_FAILED, "排队人数过多，请稍后重试");
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "排队人数过多，请稍后重试");
         }
 
@@ -108,18 +120,20 @@ public class BookingRouterService {
             if (!Objects.equals(order.getUserId(), currentUserId)) {
                 throw new BusinessException(ErrorCode.NOT_FOUND, "订单不存在");
             }
-            return new BookingStatusResult(requestId, order.getStatus(), order.getId(), order.getOrderNo());
+            return new BookingStatusResult(requestId, order.getStatus(), order.getId(), order.getOrderNo(), null);
         }
         if (venueId != null) {
             Map<Object, Object> progress = stockLuaService.getRequestProgress(venueId, requestId);
             if (!progress.isEmpty()) {
                 Object status = progress.get(BookingProgressConstants.FIELD_STATUS);
                 Object orderIdObj = progress.get(BookingProgressConstants.FIELD_ORDER_ID);
+                Object reasonObj = progress.get(BookingProgressConstants.FIELD_REASON);
                 Long orderId = orderIdObj == null ? null : Long.parseLong(String.valueOf(orderIdObj));
-                return new BookingStatusResult(requestId, String.valueOf(status), orderId, null);
+                String reason = reasonObj == null ? null : String.valueOf(reasonObj);
+                return new BookingStatusResult(requestId, String.valueOf(status), orderId, null, reason);
             }
         }
-        return new BookingStatusResult(requestId, BookingProgressConstants.STATUS_NOT_FOUND, null, null);
+        return new BookingStatusResult(requestId, BookingProgressConstants.STATUS_NOT_FOUND, null, null, null);
     }
 
     public BookingDetailVO getOrderDetail(Long orderId, Long userId) {
@@ -145,7 +159,7 @@ public class BookingRouterService {
             String bookingMode, String status, String requestId, Long orderId, String orderNo, String tip) {
     }
 
-    public record BookingStatusResult(String requestId, String status, Long orderId, String orderNo) {
+    public record BookingStatusResult(String requestId, String status, Long orderId, String orderNo, String reason) {
     }
 
     public record BookingDetailVO(BookingOrder order, List<BookingOrderItem> items) {

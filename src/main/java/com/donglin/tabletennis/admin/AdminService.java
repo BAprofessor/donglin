@@ -8,6 +8,7 @@ import com.donglin.tabletennis.booking.entity.BookingOrder;
 import com.donglin.tabletennis.booking.entity.BookingOrderItem;
 import com.donglin.tabletennis.booking.mapper.BookingOrderItemMapper;
 import com.donglin.tabletennis.booking.mapper.BookingOrderMapper;
+import com.donglin.tabletennis.cache.SlotMetaCacheService;
 import com.donglin.tabletennis.cache.StockLuaService;
 import com.donglin.tabletennis.cache.VenueCacheService;
 import com.donglin.tabletennis.common.BusinessException;
@@ -60,6 +61,7 @@ public class AdminService {
     private final WaitlistOrderMapper waitlistMapper;
     private final MatchPlayRoomMapper roomMapper;
     private final VenueCacheService venueCacheService;
+    private final SlotMetaCacheService slotMetaCacheService;
     private final SlotBitmapService slotBitmapService;
     private final StockLuaService stockLuaService;
     private final MqProducerService mqProducerService;
@@ -461,6 +463,7 @@ public class AdminService {
                     updated.getVenueId(),
                     updated.getId(),
                     updated.getAvailableStock() == null ? 0 : updated.getAvailableStock());
+            slotMetaCacheService.cacheSlot(updated);
             if (PingpongTableSlot.RESOURCE_TABLE.equals(updated.getResourceType())) {
                 boolean occupied = !PingpongTableSlot.STATUS_AVAILABLE.equals(updated.getStatus())
                         || updated.getAvailableStock() == null

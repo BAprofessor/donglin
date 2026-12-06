@@ -258,7 +258,8 @@ class DonglinEndToEndConcurrencyIT {
                         acceptedRequestIds.add(reqId);
                     }
                 } catch (BusinessException ex) {
-                    if (ex.getErrorCode() == ErrorCode.SLOT_STOCK_INSUFFICIENT) {
+                    if (ex.getErrorCode() == ErrorCode.SLOT_STOCK_INSUFFICIENT
+                            || ex.getErrorCode() == ErrorCode.ROBOT_LIMIT_EXCEEDED) {
                         rejectedCount.incrementAndGet();
                     }
                 } catch (InterruptedException e) {
@@ -455,7 +456,9 @@ class DonglinEndToEndConcurrencyIT {
             waitlistOrderMapper.delete(new LambdaQueryWrapper<WaitlistOrder>().in(WaitlistOrder::getSlotId, slotIds));
             for (Long sid : slotIds) {
                 stringRedisTemplate.delete(RedisKeyConstants.slotStockKey(VENUE_ID, sid));
+                stringRedisTemplate.delete(RedisKeyConstants.slotMetaKey(sid));
                 stringRedisTemplate.delete(RedisKeyConstants.waitlistKey(sid));
+                stringRedisTemplate.delete(RedisKeyConstants.robotUserLimitKey(VENUE_ID, sid));
             }
         }
 

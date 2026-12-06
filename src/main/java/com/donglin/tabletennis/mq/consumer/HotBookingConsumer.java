@@ -48,7 +48,13 @@ public class HotBookingConsumer implements RocketMQListener<String> {
             log.warn("Hot booking business rejection, compensating Redis stock: requestId={}, reason={}",
                     msg.getRequestId(), ex.getMessage());
             stockLuaService.compensate(
-                    msg.getVenueId(), msg.getRequestId(), msg.getSortedSlotIds(), BookingProgressConstants.STATUS_FAILED);
+                    msg.getVenueId(),
+                    msg.getUserId(),
+                    msg.getRequestId(),
+                    msg.getSortedSlotIds(),
+                    msg.getRobotSlotIds(),
+                    BookingProgressConstants.STATUS_FAILED,
+                    ex.getMessage());
         }
     }
 }

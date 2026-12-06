@@ -145,7 +145,8 @@ public class WaitlistService {
 
     /**
      * 单线程顺序处理某个 slotId 的释放事件：
-     * 优先从 Redis ZSet 弹出首位有效候补直接过户成单；队列为空时归还公海池库存与 BitMap。
+     * 优先只读窥视 Redis ZSet 队头候补并在 DB 事务提交后执行 ZREM（防止事务异常回滚丢队）；
+     * 队列为空时归还公海池库存与 BitMap。
      */
     public void handleSlotReleased(SlotReleasedMessage msg) {
         Long alreadyClaimed = consumeRecordMapper.selectCount(
@@ -163,21 +164,23 @@ public class WaitlistService {
 
         if (PingpongTableSlot.RESOURCE_TABLE.equals(slot.getResourceType())) {
             while (true) {
-                Long waitlistId = stockLuaService.popTopWaitlistId(slot.getId());
+                Long waitlistId = stockLuaService.peekTopWaitlistId(slot.getId());
                 if (waitlistId == null) {
                     break;
                 }
                 FulfillAttempt attempt = tryFulfillWaitlistInTx(waitlistId, slot, msg.getReleaseEventId());
                 if (attempt.outcome() == FulfillOutcome.FULFILLED) {
+                    removeWaitlistAfterCommit(slot.getId(), waitlistId);
                     BookingOrder fulfilledOrder = attempt.order();
                     log.info("Waitlist auto-fulfilled: waitlistId={}, slotId={}, newOrderId={}, userId={}",
                             waitlistId, slot.getId(), fulfilledOrder.getId(), fulfilledOrder.getUserId());
                     return;
                 }
                 if (attempt.outcome() == FulfillOutcome.ALREADY_CONSUMED) {
-                    requeueWaitlistIfPresent(slot, attempt.waitlist());
                     return;
                 }
+                // SKIPPED（已取消/已过期/不存在）：清理该无效队头后再看下一位（若 Redis 异常直接抛出触发 MQ 重试，防止死循环）
+                stockLuaService.removeWaitlistId(slot.getId(), waitlistId);
             }
         }
 
@@ -189,13 +192,13 @@ public class WaitlistService {
         FulfillAttempt result = transactionTemplate.execute(status -> {
             WaitlistOrder waitlist = waitlistOrderMapper.selectById(waitlistId);
             if (waitlist == null || !WaitlistOrder.STATUS_WAITING.equals(waitlist.getStatus())) {
-                return new FulfillAttempt(FulfillOutcome.SKIPPED, null, null);
+                return new FulfillAttempt(FulfillOutcome.SKIPPED, null);
             }
             if (!waitlist.getExpireTime().isAfter(LocalDateTime.now())) {
                 if (waitlistOrderMapper.markExpiredIfPast(waitlistId) > 0) {
                     sysUserMapper.refundBalance(waitlist.getUserId(), waitlist.getFrozenAmount());
                 }
-                return new FulfillAttempt(FulfillOutcome.SKIPPED, null, null);
+                return new FulfillAttempt(FulfillOutcome.SKIPPED, null);
             }
 
             if (!mqConsumeService.tryClaim(
@@ -203,7 +206,7 @@ public class WaitlistService {
                     releaseEventId,
                     MqConstants.DONGLIN_WAITLIST_TOPIC,
                     MqConsumeRecord.STATUS_SUCCESS)) {
-                return new FulfillAttempt(FulfillOutcome.ALREADY_CONSUMED, null, waitlist);
+                return new FulfillAttempt(FulfillOutcome.ALREADY_CONSUMED, null);
             }
 
             BookingOrder order = bookingCoreService.createWaitlistFulfilledOrderInTx(
@@ -211,28 +214,20 @@ public class WaitlistService {
             int rows = waitlistOrderMapper.markFulfilled(waitlistId, order.getId());
             if (rows == 0) {
                 status.setRollbackOnly();
-                return new FulfillAttempt(FulfillOutcome.SKIPPED, null, null);
+                return new FulfillAttempt(FulfillOutcome.SKIPPED, null);
             }
-            return new FulfillAttempt(FulfillOutcome.FULFILLED, order, waitlist);
+            return new FulfillAttempt(FulfillOutcome.FULFILLED, order);
         });
-        return result == null ? new FulfillAttempt(FulfillOutcome.SKIPPED, null, null) : result;
+        return result == null ? new FulfillAttempt(FulfillOutcome.SKIPPED, null) : result;
     }
 
-    private void requeueWaitlistIfPresent(PingpongTableSlot slot, WaitlistOrder waitlist) {
-        if (waitlist == null) {
-            return;
+    private void removeWaitlistAfterCommit(long slotId, long waitlistId) {
+        try {
+            stockLuaService.removeWaitlistId(slotId, waitlistId);
+        } catch (Exception ex) {
+            log.warn("Failed to remove fulfilled waitlistId={} from ZSet for slotId={}, will be lazily evicted on next peek",
+                    waitlistId, slotId, ex);
         }
-        SysUser user = sysUserMapper.selectById(waitlist.getUserId());
-        int creditScore = user == null ? 100 : user.getCreditScore();
-        Instant joinTime = waitlist.getCreateTime() == null
-                ? Instant.now()
-                : waitlist.getCreateTime().atZone(ZoneId.systemDefault()).toInstant();
-        double score = WaitlistScoreCalculator.calculateScore(joinTime, creditScore);
-        String zsetKey = RedisKeyConstants.waitlistKey(slot.getId());
-        Instant expireInstant = LocalDateTime.of(slot.getBookingDate(), slot.getStartTime())
-                .atZone(ZoneId.systemDefault()).toInstant();
-        stringRedisTemplate.opsForZSet().add(zsetKey, String.valueOf(waitlist.getId()), score);
-        stringRedisTemplate.expireAt(zsetKey, expireInstant);
     }
 
     private enum FulfillOutcome {
@@ -241,7 +236,7 @@ public class WaitlistService {
         SKIPPED
     }
 
-    private record FulfillAttempt(FulfillOutcome outcome, BookingOrder order, WaitlistOrder waitlist) {
+    private record FulfillAttempt(FulfillOutcome outcome, BookingOrder order) {
     }
 
     private void restoreSlotToPublicPoolInTx(PingpongTableSlot slot, String releaseEventId) {

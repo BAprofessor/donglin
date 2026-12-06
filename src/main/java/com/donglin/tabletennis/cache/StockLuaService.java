@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -23,13 +24,17 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class StockLuaService {
 
+    public static final long ROBOT_LIMIT_ERROR_BASE = -10000L;
     private static final long REQUEST_PROGRESS_TTL_HOURS = 24L;
+    private static final long ROBOT_LIMIT_TTL_DAYS = 8L;
 
     private static final DefaultRedisScript<Long> PRE_DEDUCT_SCRIPT;
     private static final DefaultRedisScript<Long> COMPENSATE_SCRIPT;
     private static final DefaultRedisScript<String> WAITLIST_POP_SCRIPT;
     private static final DefaultRedisScript<Long> RESTORE_IF_PRESENT_SCRIPT;
     private static final DefaultRedisScript<Long> DECR_IF_PRESENT_SCRIPT;
+    private static final DefaultRedisScript<Long> MARK_ROBOT_LIMIT_SCRIPT;
+    private static final DefaultRedisScript<Long> RELEASE_ROBOT_LIMIT_IF_OWNED_SCRIPT;
 
     static {
         PRE_DEDUCT_SCRIPT = new DefaultRedisScript<>();
@@ -65,44 +70,124 @@ public class StockLuaService {
                 return -1
                 """);
         DECR_IF_PRESENT_SCRIPT.setResultType(Long.class);
+
+        MARK_ROBOT_LIMIT_SCRIPT = new DefaultRedisScript<>();
+        MARK_ROBOT_LIMIT_SCRIPT.setScriptText("""
+                local ttl = tonumber(ARGV[3])
+                for i = 1, #KEYS do
+                    redis.call('HSET', KEYS[i], ARGV[1], ARGV[2])
+                    redis.call('EXPIRE', KEYS[i], ttl)
+                end
+                return #KEYS
+                """);
+        MARK_ROBOT_LIMIT_SCRIPT.setResultType(Long.class);
+
+        RELEASE_ROBOT_LIMIT_IF_OWNED_SCRIPT = new DefaultRedisScript<>();
+        RELEASE_ROBOT_LIMIT_IF_OWNED_SCRIPT.setScriptText("""
+                local released = 0
+                for i = 1, #KEYS do
+                    if redis.call('HGET', KEYS[i], ARGV[1]) == ARGV[2] then
+                        released = released + redis.call('HDEL', KEYS[i], ARGV[1])
+                    end
+                end
+                return released
+                """);
+        RELEASE_ROBOT_LIMIT_IF_OWNED_SCRIPT.setResultType(Long.class);
     }
 
     private final StringRedisTemplate stringRedisTemplate;
 
     /**
-     * 原子预扣多时段库存并落盘预扣流水。
+     * 原子预扣多时段库存、校验共享发球机一人一单并落盘预扣流水。
      *
-     * @return 1=预扣成功, 0=重复请求, <0=第 -ret 个槽位库存不足
- *
- * @author donglin
+     * @return 1=预扣成功, 0=重复请求, &lt; -10000=发球机一人一单拦截, 其余 &lt; 0=第 -ret 个槽位库存不足
      */
-    public long preDeduct(long venueId, String requestId, List<Long> sortedSlotIds) {
-        List<String> keys = buildKeys(venueId, requestId, sortedSlotIds);
+    public long preDeduct(
+            long venueId, long userId, String requestId, List<Long> sortedSlotIds, List<Long> sortedRobotSlotIds) {
+        List<Long> robotIds = sortedRobotSlotIds == null ? List.of() : sortedRobotSlotIds;
+        List<String> keys = buildKeys(venueId, requestId, sortedSlotIds, robotIds);
         String slotIdsCsv = sortedSlotIds.stream().map(String::valueOf).collect(Collectors.joining(","));
+        String robotSlotIdsCsv = robotIds.stream().map(String::valueOf).collect(Collectors.joining(","));
         Long res = stringRedisTemplate.execute(
                 PRE_DEDUCT_SCRIPT,
                 keys,
                 requestId,
                 String.valueOf(System.currentTimeMillis()),
                 slotIdsCsv,
-                String.valueOf(sortedSlotIds.size()));
+                String.valueOf(sortedSlotIds.size()),
+                String.valueOf(userId),
+                robotSlotIdsCsv,
+                String.valueOf(robotIds.size()));
         return res == null ? -1L : res;
     }
 
     /**
-     * 幂等回补 Redis 库存（仅当预扣流水尚未被清除时执行 INCR）。
- *
- * @author donglin
+     * 兼容重载：无发球机限购槽位时直接预扣。
      */
-    public boolean compensate(long venueId, String requestId, List<Long> sortedSlotIds, String finalStatus) {
-        List<String> keys = buildKeys(venueId, requestId, sortedSlotIds);
+    public long preDeduct(long venueId, String requestId, List<Long> sortedSlotIds) {
+        return preDeduct(venueId, 0L, requestId, sortedSlotIds, List.of());
+    }
+
+    /**
+     * 幂等回补 Redis 库存与发球机限购占位（仅当预扣流水尚未被清除且占位归属本 requestId 时执行）。
+     */
+    public boolean compensate(
+            long venueId, Long userId, String requestId, List<Long> sortedSlotIds,
+            List<Long> sortedRobotSlotIds, String finalStatus, String reason) {
+        List<Long> robotIds = (userId == null || sortedRobotSlotIds == null) ? List.of() : sortedRobotSlotIds;
+        List<String> keys = buildKeys(venueId, requestId, sortedSlotIds, robotIds);
         Long removed = stringRedisTemplate.execute(
                 COMPENSATE_SCRIPT,
                 keys,
                 requestId,
                 finalStatus,
-                String.valueOf(sortedSlotIds.size()));
+                String.valueOf(sortedSlotIds.size()),
+                userId == null ? "" : String.valueOf(userId),
+                String.valueOf(robotIds.size()),
+                reason == null ? "" : reason);
         return removed != null && removed == 1L;
+    }
+
+    /**
+     * 兼容重载：无发球机限购槽位或无失败原因时的补偿回补。
+     */
+    public boolean compensate(long venueId, String requestId, List<Long> sortedSlotIds, String finalStatus) {
+        return compensate(venueId, null, requestId, sortedSlotIds, List.of(), finalStatus, "");
+    }
+
+    /**
+     * 同步落单成功后写入共享发球机一人一单 Redis 占位（保证后续同槽热门异步请求在入口即被拦截）。
+     */
+    public void markRobotLimitOwned(long venueId, long userId, String requestId, List<Long> robotSlotIds) {
+        if (robotSlotIds == null || robotSlotIds.isEmpty()) {
+            return;
+        }
+        List<String> keys = robotSlotIds.stream()
+                .map(slotId -> RedisKeyConstants.robotUserLimitKey(venueId, slotId))
+                .toList();
+        stringRedisTemplate.execute(
+                MARK_ROBOT_LIMIT_SCRIPT,
+                keys,
+                String.valueOf(userId),
+                requestId,
+                String.valueOf(Duration.ofDays(ROBOT_LIMIT_TTL_DAYS).getSeconds()));
+    }
+
+    /**
+     * 取消或超时释放订单后，按 requestId 归属校验释放共享发球机 Redis 占位，防止误删新订单占位。
+     */
+    public void releaseRobotLimitIfOwned(long venueId, long userId, String requestId, List<Long> robotSlotIds) {
+        if (robotSlotIds == null || robotSlotIds.isEmpty() || requestId == null || requestId.isBlank()) {
+            return;
+        }
+        List<String> keys = robotSlotIds.stream()
+                .map(slotId -> RedisKeyConstants.robotUserLimitKey(venueId, slotId))
+                .toList();
+        stringRedisTemplate.execute(
+                RELEASE_ROBOT_LIMIT_IF_OWNED_SCRIPT,
+                keys,
+                String.valueOf(userId),
+                requestId);
     }
 
     public void markRequestSuccess(long venueId, String requestId, long orderId) {
@@ -147,6 +232,35 @@ public class StockLuaService {
         }
     }
 
+    /**
+     * 只读窥视候补 ZSet 队头（最小 score），不弹出元素。
+     * 配合 RocketMQ ORDERLY 单线程顺序消费与 DB 事务提交后 ZREM，防止事务异常回滚导致候补丢队。
+     */
+    public Long peekTopWaitlistId(long slotId) {
+        Set<String> members = stringRedisTemplate.opsForZSet().range(RedisKeyConstants.waitlistKey(slotId), 0, 0);
+        if (members == null || members.isEmpty()) {
+            return null;
+        }
+        String first = members.iterator().next();
+        if (first == null || first.isBlank()) {
+            return null;
+        }
+        return Long.parseLong(first);
+    }
+
+    /**
+     * 在 DB 事务提交或确认候补失效后，显式从 ZSet 中移除指定候补单。
+     */
+    public void removeWaitlistId(long slotId, long waitlistId) {
+        stringRedisTemplate.opsForZSet().remove(
+                RedisKeyConstants.waitlistKey(slotId), String.valueOf(waitlistId));
+    }
+
+    /**
+     * @deprecated 已由 {@link #peekTopWaitlistId(long)} + 事务提交后 {@link #removeWaitlistId(long, long)} 替代，
+     * 避免先弹队列后 DB 事务异常回滚导致候补丢队。
+     */
+    @Deprecated
     public Long popTopWaitlistId(long slotId) {
         String member = stringRedisTemplate.execute(
                 WAITLIST_POP_SCRIPT,
@@ -157,12 +271,16 @@ public class StockLuaService {
         return Long.parseLong(member);
     }
 
-    private List<String> buildKeys(long venueId, String requestId, List<Long> sortedSlotIds) {
-        List<String> keys = new ArrayList<>(2 + sortedSlotIds.size());
+    private List<String> buildKeys(
+            long venueId, String requestId, List<Long> sortedSlotIds, List<Long> sortedRobotSlotIds) {
+        List<String> keys = new ArrayList<>(2 + sortedSlotIds.size() + sortedRobotSlotIds.size());
         keys.add(RedisKeyConstants.bookingReqKey(venueId, requestId));
         keys.add(RedisKeyConstants.preDeductLogKey(venueId));
         for (Long slotId : sortedSlotIds) {
             keys.add(RedisKeyConstants.slotStockKey(venueId, slotId));
+        }
+        for (Long robotSlotId : sortedRobotSlotIds) {
+            keys.add(RedisKeyConstants.robotUserLimitKey(venueId, robotSlotId));
         }
         return keys;
     }

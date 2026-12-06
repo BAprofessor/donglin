@@ -12,6 +12,6 @@ import org.apache.ibatis.annotations.Update;
  */
 public interface BookingOrderItemMapper extends BaseMapper<BookingOrderItem> {
 
-    @Update("UPDATE booking_order_item SET item_status = 'RELEASED' WHERE order_id = #{orderId} AND item_status = 'LOCKED'")
+    @Update("UPDATE booking_order_item SET item_status = 'RELEASED', robot_limit_slot_id = NULL WHERE order_id = #{orderId} AND item_status = 'LOCKED'")
     int releaseItemsByOrderId(@Param("orderId") Long orderId);
 }

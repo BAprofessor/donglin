@@ -22,6 +22,11 @@ public final class RedisKeyConstants {
         return "donglin:slot:stock:{" + venueId + "}:" + slotId;
     }
 
+    /** 时间槽只读元数据缓存（用于预订入口零 DB 读校验与冷热路由）。 */
+    public static String slotMetaKey(long slotId) {
+        return "donglin:slot:meta:" + slotId;
+    }
+
     /** 异步预订处理进度（{venueId} HashTag）。 */
     public static String bookingReqKey(long venueId, String requestId) {
         return "donglin:booking:req:{" + venueId + "}:" + requestId;
@@ -50,5 +55,15 @@ public final class RedisKeyConstants {
     /** 接口限流计数。 */
     public static String rateLimitKey(String scope, String identity) {
         return "donglin:ratelimit:" + scope + ":" + identity;
+    }
+
+    /** 共享发球机单时段一人一单占用 Hash（{venueId} HashTag，field=userId, value=requestId）。 */
+    public static String robotUserLimitKey(long venueId, long slotId) {
+        return "donglin:robot:limit:{" + venueId + "}:" + slotId;
+    }
+
+    /** 自动号源生成防并发短锁。 */
+    public static String slotAutoGenerateLockKey(long venueId, LocalDate date) {
+        return "donglin:lock:slot_gen:" + venueId + ":" + date;
     }
 }

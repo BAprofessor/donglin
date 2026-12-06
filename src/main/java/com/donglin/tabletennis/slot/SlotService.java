@@ -2,6 +2,7 @@ package com.donglin.tabletennis.slot;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.donglin.tabletennis.cache.RedisKeyConstants;
+import com.donglin.tabletennis.cache.SlotMetaCacheService;
 import com.donglin.tabletennis.common.BusinessException;
 import com.donglin.tabletennis.common.ErrorCode;
 import com.donglin.tabletennis.common.SnowflakeIdGenerator;
@@ -45,6 +46,7 @@ public class SlotService {
     private final PingpongTableMapper pingpongTableMapper;
     private final PingpongTableSlotMapper slotMapper;
     private final SlotBitmapService slotBitmapService;
+    private final SlotMetaCacheService slotMetaCacheService;
     private final SnowflakeIdGenerator idGenerator;
     private final StringRedisTemplate stringRedisTemplate;
     private final MqProducerService mqProducerService;
@@ -118,11 +120,12 @@ public class SlotService {
             }
         }
 
-        // 事务提交后初始化 BitMap，并仅对本次新建槽位写入 Redis 库存（防止覆盖在途预扣库存）
+        // 事务提交后初始化 BitMap，并仅对本次新建槽位写入 Redis 库存与元数据（防止覆盖在途预扣库存）
         mqProducerService.runAfterCommit(() -> {
             slotBitmapService.rebuildVenueDateBitmaps(venueId, date);
             if (!newlyCreatedSlots.isEmpty()) {
                 initHotRedisStocks(venueId, newlyCreatedSlots);
+                slotMetaCacheService.cacheSlots(newlyCreatedSlots);
             }
         });
         return new GenerateResult(venueId, date, createdCount, allDaySlots.size());
