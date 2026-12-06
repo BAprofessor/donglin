@@ -26,7 +26,7 @@
 | 前端 | Vue 3.5、Vite 6、Element Plus 2.9、Axios（5 个视图、单页工作台） |
 | 部署 | Docker Compose（MySQL + Redis + NameServer + Broker + 后端 + Nginx 前端） |
 
-规模：76 个 Java 类、7 个 Controller / 39 个接口、10 张表、9 个测试类。
+规模：78 个主 Java 类、7 个 Controller / 39 个接口、10 张表、13 个测试类（12 个纯离线单元测试 + 1 个真环境并发集成测试）。
 
 ## 3. 系统结构
 
@@ -44,24 +44,25 @@ flowchart LR
 
 后端按业务域分包：`slot`（时间槽与位图检索）、`booking`（连场下单）、`cache`（Redis Lua 库存）、`waitlist`（候补）、`matchplay`（积分约球）、`task`（定时补偿）、`mq`（消息生产与幂等消费）、`auth`（登录与限流）、`admin`（运营后台）。
 
-## 4. 五个核心工程问题与解法
+## 4. 六个核心工程问题与解法
 
-### 4.1 连场交叉下单死锁 → 用「顺序」在数学上消除
+### 4.1 连场交叉下单死锁与状态机并发 → 升序批量扣减 + 乐观锁
 
 **做法**：所有连场请求在入口统一 `normalizeAndSortSlotIds()` 去重并按 `slotId` **严格升序**排列，落到一条批量条件更新 SQL 上，再校验 `affectedRows` 是否严格等于槽位数量，不等就整体回滚。
 
 - 所有事务以完全相同的顺序申请行锁，不存在「A 等 B、B 等 A」的环形等待，死锁从根上消失，不需要重试机制兜底。
 - 单条 SQL 完成多槽扣减，避免 N 次往返；`affectedRows` 校验同时兼作「部分成功」的防御。
-- 代码：`booking/BookingCoreService.java`（`batchDeductStock` 与 `affectedRows` 校验）
+- 主订单表 `booking_order` 在支付、用户取消、管理员强制退订、15 分钟超时关单 4 处状态机流转中，统一采用 `WHERE id = ? AND status = ? AND version = ?` 标准版本号乐观锁（`BookingOrderMapper.updateStatusWithVersion`），防止支付与超时关单并发冲突。
+- 代码：`booking/BookingCoreService.java`、`slot/mapper/PingpongTableSlotMapper.java`、`booking/mapper/BookingOrderMapper.java`
 
-### 4.2 热点时段库存击穿 → Redis Lua 原子预扣 + RocketMQ 异步落单
+### 4.2 热点时段库存击穿与发球机限购 → Redis Lua 原子预扣 + RocketMQ 异步落单
 
-**做法**：对外只有一个入口 `POST /api/bookings`，由 `BookingRouterService` 按时间槽的 `bookingMode` 自动分流：
+**做法**：18:00–22:00（`slot_index` 20~27）默认标记为 `HOT_ASYNC`（也可在后台动态切换）。对外只有一个入口 `POST /api/bookings`，由 `BookingRouterService` 读取时段元数据缓存自动分流：
 
 - `NORMAL_SYNC`：直接走上面的事务落单，强一致、响应即时。
-- `HOT_ASYNC`：先在 Redis 用 Lua 脚本做**「全有或全无」**的多槽预扣，返回 `requestId` 后由 RocketMQ 异步落库，接口立即返回受理状态，前端轮询 `/api/bookings/status/{requestId}`。
+- `HOT_ASYNC`（连场中任一槽为热点即整单异步）：先在 Redis 用 Lua 脚本做**「全有或全无」**的多槽预扣，返回 `requestId` 后由 RocketMQ 异步落库，接口立即返回受理状态，前端轮询 `/api/bookings/status/{requestId}`。
 
-Lua 脚本（`resources/lua/slot_pre_deduct.lua`）三件事在一个原子执行单元内完成：`requestId` 幂等检查（重复请求直接返回 0，不会重复扣）、逐槽校验库存（任一不足立即返回负数下标，一个都不扣）、全部通过后统一 `DECR` 并写入预扣流水。库存键按 `venueId` 做 HashTag 路由，保证同场馆键落在同一分片。
+Lua 脚本（`resources/lua/slot_pre_deduct.lua`）在一个原子执行单元内完成：`requestId` 幂等检查（重复请求直接返回 0）、**共享发球机每人同槽限购校验与占位**（并由 MySQL 唯一索引 `uk_user_robot_slot_active` 做 DB 层兜底）、逐槽校验库存（任一不足立即返回负数下标，一个都不扣）、全部通过后统一 `DECR` 并写入请求进度与预扣流水。库存键与限购键均按 `{venueId}` 做 HashTag 路由，保证同场馆键落在同一分片。
 
 ### 4.3 扣减成功但订单丢失（少卖）→ 预扣流水反向扫描 + 幂等表抢占
 
@@ -78,18 +79,24 @@ Lua 脚本（`resources/lua/slot_pre_deduct.lua`）三件事在一个原子执�
 
 **做法**：每张球台每天对应一个 28 位状态字，用 `BITFIELD key GET u28 0` 一次读出全部槽位占用情况，Redis 的大端 u28 通过 `SlotBitmapMath.fromRedisU28()` 转成 Java 低位对齐的 int，之后查询就退化成位运算：
 
-- 查「我这 4 个连续槽都空吗」：构造掩码 `((1 << 4) - 1) << startSlot`，判定 `(state & mask) == 0`。
-- 查「整个晚上哪几张台有 2 小时以上连续空档」：滑动窗口逐位扫描，纯 CPU 运算，无 SQL。
+- 查「我这 4 个连续槽都空吗」：构造掩码 `((1 << 4) - 1) << startSlot`，判定 `(state & mask) == 0`（内存筛出命中球台后，仅针对命中球台回查一次 `pingpong_table_slot` 组装 `slotIds` 供前端下单）。
+- 查「整个晚上哪几张台有 2 小时以上连续空档」：滑动窗口逐位扫描，纯 CPU 运算，不查槽位表。
 
-多张球台的时间轴用 `executePipelined` 一次批量取回，避免 N 次往返。位图由 `BitmapReconcileTask` 每 5 分钟按数据库真实订单全量校准，兜住任何位图与库表不一致。
+多张球台的时间轴用 `executePipelined` 一次批量取回，避免 N 次往返。位图由 `BitmapReconcileTask` 每 5 分钟按数据库真实状态全量校准未来 7 天，兜住任何位图与库表不一致。
 
-### 4.5 候补递补与约球流局 → ZSet 排队 + 顺序消息 + 两级延迟补偿
+### 4.5 候补递补与约球流局 → ZSet 排队 + 顺序消息无空窗转正 + 两级延迟补偿
 
-**候补**：ZSet 的 score 为 `入队时间戳 − 信用分 × 权重`（`waitlist/WaitlistScoreCalculator.java`），既保证先来先得，又让高信用用户获得有限的插队能力。订单退订、关单、流局时向 `DONGLIN_WAITLIST_TOPIC` 发送**以 `slotId` 为 ShardingKey 的顺序消息**，消费端用 `ZPOPMIN`（`waitlist_pop_one.lua`）取队首自动过户，取不到才把库存归还公海池。
+**候补**：ZSet 的 score 为 `入队秒时间戳 − 守约信用分 × 10`（`waitlist/WaitlistScoreCalculator.java`），同信用先到先得，每高 1 分信用分相当于提前 10 秒。退订、关单、流局时**故意不把槽位改回 `AVAILABLE` 也不改 BitMap**，消除公海抢票空窗；随后向 `DONGLIN_WAITLIST_TOPIC` 发送**以 `slotId` 为 HashKey 的顺序消息**，消费端（`ConsumeMode.ORDERLY`）使用**只读窥视 `ZRANGE 0 0`（`peekTopWaitlistId`）+ 编程式事务直接生成 `WAITLIST_TURN / BOOKED` 正式单 + 事务提交后再 `ZREM`**（替代已弃用的 `ZPOPMIN` 防止事务回滚丢队），候补队列耗尽才将库存与位图归还公海池。
 
 **约球**：发起时校验发起人积分是否落在设定区间内（业余积分分级准入），发起人全额预付场费锁定球台；满员用条件更新成局，避免并发超员。
 
-**流局**：RocketMQ 定时消息有 72 小时上限，而球局可能开在更远。因此 48 小时内开赛的直接投递定时流局消息，超过 48 小时的先登记、由 `MatchAbortDispatchTask` 在进入 48 小时窗口后补发；开赛前 2 小时仍未成局，自动全额退款并释放球台。
+**流局**：RocketMQ 定时消息默认有 72 小时上限，而球局可能开在更远。因此 48 小时内开赛的直接投递定时流局消息，超过 48 小时的先标记 `abort_msg_sent = 0`，由 `MatchAbortDispatchTask` 每 5 分钟扫描距开赛 **26 小时内**的房间补发“开赛前 2 小时流局”定时消息；到期未成局则自动全额退款并触发顺序消息联动候补。
+
+### 4.6 旁路缓存容灾与用户/IP 双维度限流
+
+**旁路缓存**：`VenueCacheService`（场馆详情，随机 TTL 1800~2100s）与 `SlotMetaCacheService`（时段元数据，紧凑编码 + `MGET` + Pipeline 回填，随机 TTL 8 天~8 天 1 小时）统一落地 Cache-Aside，使用 `"__NULL__"`（TTL 60s）空值占位防缓存穿透、随机 TTL 防缓存雪崩，并在反序列化或脏缓存解析异常时自动回源查库并覆盖修复。
+
+**双维度限流**：`@RateLimit` + `RateLimitInterceptor`（排在鉴权拦截器之后）+ 内联 Redis Lua 固定时间窗口原子计数（`INCR` + 首次 `EXPIRE`），支持 `USER`（未登录回退 IP）与 `IP` 双维度限流防刷，已覆盖注册、下单、发起约球、加入约球、加入候补 5 个核心写接口。
 
 ## 5. 关键设计取舍
 
@@ -107,7 +114,7 @@ Lua 脚本（`resources/lua/slot_pre_deduct.lua`）三件事在一个原子执�
 src/main/java/com/donglin/tabletennis/
 ├── slot/        时间槽、BitMap 检索（BitMap / 窗口 / 时间轴接口）
 ├── booking/     连场下单：路由分流、同步落单、状态查询
-├── cache/       Redis Lua 库存预扣与补偿
+├── cache/       Redis Lua 库存预扣与补偿、场馆详情与时段元数据旁路缓存
 ├── waitlist/    候补 ZSet 排队与自动递补
 ├── matchplay/   积分约球、成局、流局退款
 ├── task/        预扣对账、位图校准、流局补发、候补过期
@@ -115,7 +122,7 @@ src/main/java/com/donglin/tabletennis/
 ├── auth/        注册登录、拦截器、注解限流
 ├── admin/       运营后台：看板、订单、球台、放号
 └── common/      统一响应、异常与错误码
-src/main/resources/lua/   预扣 / 补偿 / 候补出队脚本
+src/main/resources/lua/   预扣 / 补偿脚本（waitlist_pop_one.lua 已弃用，改为只读窥视+提交后 ZREM）
 frontend/                 Vue 3 工作台（预订、约球广场、我的订单、个人中心、管理台）
 ```
 
@@ -168,10 +175,10 @@ docker compose up -d
 ## 10. 测试
 
 ```bash
-mvn clean test                                  # 8 个单元测试类，不依赖任何中间件
+mvn clean test                                  # 12 个单元测试类，不依赖任何中间件
 ```
 
-覆盖点包括：位图位运算与 u28 转换（`SlotBitmapMathTest`）、候补排队公式（`WaitlistScoreCalculatorTest`）、下单路由分流（`BookingRouterServiceTest`）、场馆缓存（`VenueCacheServiceTest`）、约球准入（`MatchPlayServiceTest`）、雪花 ID（`SnowflakeIdGeneratorTest`），以及鉴权与后台服务。
+覆盖点包括：位图位运算与 u28 转换（`SlotBitmapMathTest`）、候补排队与递补（`WaitlistScoreCalculatorTest`、`WaitlistServiceTest`）、下单路由分流（`BookingRouterServiceTest`）、旁路缓存与脏数据回源（`VenueCacheServiceTest`、`SlotMetaCacheServiceTest`）、预扣对账与自动放号（`PreDeductReconcileTaskTest`、`SlotAutoGenerateTaskTest`）、约球准入（`MatchPlayServiceTest`）、雪花 ID（`SnowflakeIdGeneratorTest`），以及鉴权与后台服务（`AuthServiceTest`、`AdminServiceTest`）。
 
 真实中间件全链路并发验证（MySQL + Redis + RocketMQ 就绪后）：
 
@@ -183,7 +190,9 @@ DONGLIN_IT_ENABLED=true mvn test -Dtest=DonglinEndToEndConcurrencyIT
 
 ## 11. 已知边界
 
-- 定时补偿依赖单实例 `@Scheduled`，多实例部署需要加分布式锁（ShedLock 之类）才能避免重复扫描。
-- 位图校准是「最终一致」而非实时一致，5 分钟窗口内的脏位图由查询侧二次校验数据库兜底。
+- 定时补偿依赖单实例 `@Scheduled`，多实例部署需要加分布式锁（如 ShedLock）避免重复扫描。
+- 位图校准是 5 分钟窗口的「最终一致」，精确下单仍由 MySQL 库存条件更新做强一致兜底。
+- 旁路缓存当前自动回源修复针对反序列化/脏缓存解析异常，尚未对 Redis 宕机异常做降级回源（限流拦截器亦未 fail-open）。
+- 约球业务已实现积分区间准入、满员成局与开赛前 2 小时流局退款，但暂未实现赛后 Elo 积分自动增减结算与球友 AA 押金分摊（当前由发起人全额预付）。
 - 支付走站内余额扣减（`sys_user.balance`，建表注释即「模拟账户余额」），没有接入真实支付渠道，退款同理。
 - 无消息堆积监控与告警，生产化需要补 RocketMQ 消费位点与死信告警。
