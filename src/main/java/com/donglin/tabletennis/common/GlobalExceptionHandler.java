@@ -64,7 +64,7 @@ public class GlobalExceptionHandler {
             case RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
             case DUPLICATE_REQUEST, SLOT_STOCK_INSUFFICIENT, CONCURRENT_CONFLICT,
                  ORDER_STATE_INVALID, ELO_SCORE_NOT_MATCH, WAITLIST_ALREADY_EXISTS,
-                 BALANCE_INSUFFICIENT -> HttpStatus.CONFLICT;
+                 BALANCE_INSUFFICIENT, ROBOT_LIMIT_EXCEEDED-> HttpStatus.CONFLICT;
             default -> HttpStatus.INTERNAL_SERVER_ERROR;
         };
     }
