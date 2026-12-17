@@ -1,6 +1,7 @@
 package com.donglin.tabletennis.slot;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.donglin.tabletennis.booking.mapper.BookingOrderItemMapper;
 import com.donglin.tabletennis.cache.RedisKeyConstants;
 import com.donglin.tabletennis.cache.SlotMetaCacheService;
 import com.donglin.tabletennis.common.BusinessException;
@@ -13,6 +14,8 @@ import com.donglin.tabletennis.venue.entity.PingpongTable;
 import com.donglin.tabletennis.venue.entity.Venue;
 import com.donglin.tabletennis.venue.mapper.PingpongTableMapper;
 import com.donglin.tabletennis.venue.mapper.VenueMapper;
+import com.donglin.tabletennis.waitlist.entity.WaitlistOrder;
+import com.donglin.tabletennis.waitlist.mapper.WaitlistOrderMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -24,6 +27,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -45,6 +49,8 @@ public class SlotService {
     private final VenueMapper venueMapper;
     private final PingpongTableMapper pingpongTableMapper;
     private final PingpongTableSlotMapper slotMapper;
+    private final BookingOrderItemMapper orderItemMapper;
+    private final WaitlistOrderMapper waitlistOrderMapper;
     private final SlotBitmapService slotBitmapService;
     private final SlotMetaCacheService slotMetaCacheService;
     private final SnowflakeIdGenerator idGenerator;
@@ -255,6 +261,13 @@ public class SlotService {
      * 查询球馆某日全部球台及共享发球机的时间槽网格（供前端可视化选择连场与候补）。
      */
     public VenueSlotGridVO getVenueSlotGrid(Long venueId, LocalDate date) {
+        return getVenueSlotGrid(venueId, date, null);
+    }
+
+    /**
+     * 查询球馆某日全部球台及共享发球机的时间槽网格（若已登录则附带当前用户的预订与候补归属标记）。
+     */
+    public VenueSlotGridVO getVenueSlotGrid(Long venueId, LocalDate date, Long currentUserId) {
         List<PingpongTable> allTables = pingpongTableMapper.selectList(
                 new LambdaQueryWrapper<PingpongTable>()
                         .eq(PingpongTable::getVenueId, venueId)
@@ -276,6 +289,26 @@ public class SlotService {
         Map<Long, List<PingpongTableSlot>> slotMap = daySlots.stream()
                 .collect(Collectors.groupingBy(PingpongTableSlot::getTableId));
 
+        Set<Long> bookedSlotIds = Set.of();
+        Set<Long> waitlistedSlotIds = Set.of();
+        if (currentUserId != null && !daySlots.isEmpty()) {
+            List<Long> activeBooked = orderItemMapper.findActiveSlotIdsByUserAndVenueDate(currentUserId, venueId, date);
+            if (activeBooked != null && !activeBooked.isEmpty()) {
+                bookedSlotIds = new HashSet<>(activeBooked);
+            }
+            List<Long> daySlotIds = daySlots.stream().map(PingpongTableSlot::getId).toList();
+            List<WaitlistOrder> activeWaitlists = waitlistOrderMapper.selectList(
+                    new LambdaQueryWrapper<WaitlistOrder>()
+                            .eq(WaitlistOrder::getUserId, currentUserId)
+                            .eq(WaitlistOrder::getStatus, WaitlistOrder.STATUS_WAITING)
+                            .in(WaitlistOrder::getSlotId, daySlotIds));
+            if (activeWaitlists != null && !activeWaitlists.isEmpty()) {
+                waitlistedSlotIds = activeWaitlists.stream()
+                        .map(WaitlistOrder::getSlotId)
+                        .collect(Collectors.toSet());
+            }
+        }
+
         List<Long> courtIds = courts.stream().map(PingpongTable::getId).toList();
         Map<Long, Integer> states = slotBitmapService.getTableStates(venueId, date, courtIds);
 
@@ -283,7 +316,7 @@ public class SlotService {
         for (PingpongTable table : courts) {
             int state = states.getOrDefault(table.getId(), 0);
             String paddedBinary = String.format(BITMAP_WIDTH_FORMAT, Integer.toBinaryString(state)).replace(' ', '0');
-            List<SlotCellVO> cells = toSlotCells(slotMap.getOrDefault(table.getId(), List.of()));
+            List<SlotCellVO> cells = toSlotCells(slotMap.getOrDefault(table.getId(), List.of()), bookedSlotIds, waitlistedSlotIds);
             tableRows.add(new TableSlotRowVO(
                     table.getId(), table.getTableNo(), table.getTableName(), table.getTableType(),
                     table.getTotalStock(), paddedBinary, cells));
@@ -291,7 +324,7 @@ public class SlotService {
 
         TableSlotRowVO robotRow = null;
         if (robot != null) {
-            List<SlotCellVO> robotCells = toSlotCells(slotMap.getOrDefault(robot.getId(), List.of()));
+            List<SlotCellVO> robotCells = toSlotCells(slotMap.getOrDefault(robot.getId(), List.of()), bookedSlotIds, waitlistedSlotIds);
             robotRow = new TableSlotRowVO(
                     robot.getId(), robot.getTableNo(), robot.getTableName(), robot.getTableType(),
                     robot.getTotalStock(), null, robotCells);
@@ -299,11 +332,13 @@ public class SlotService {
         return new VenueSlotGridVO(venueId, date, tableRows, robotRow);
     }
 
-    private List<SlotCellVO> toSlotCells(List<PingpongTableSlot> slots) {
+    private List<SlotCellVO> toSlotCells(
+            List<PingpongTableSlot> slots, Set<Long> bookedSlotIds, Set<Long> waitlistedSlotIds) {
         return slots.stream()
                 .map(s -> new SlotCellVO(
                         s.getId(), s.getSlotIndex(), s.getStartTime(), s.getEndTime(),
-                        s.getPrice(), s.getBookingMode(), s.getTotalStock(), s.getAvailableStock(), s.getStatus()))
+                        s.getPrice(), s.getBookingMode(), s.getTotalStock(), s.getAvailableStock(), s.getStatus(),
+                        bookedSlotIds.contains(s.getId()), waitlistedSlotIds.contains(s.getId())))
                 .toList();
     }
 
@@ -356,7 +391,13 @@ public class SlotService {
     public record SlotCellVO(
             Long slotId, Integer slotIndex, LocalTime startTime, LocalTime endTime,
             java.math.BigDecimal price, String bookingMode, Integer totalStock,
-            Integer availableStock, String status) {
+            Integer availableStock, String status, boolean bookedByMe, boolean waitlistedByMe) {
+        public SlotCellVO(
+                Long slotId, Integer slotIndex, LocalTime startTime, LocalTime endTime,
+                java.math.BigDecimal price, String bookingMode, Integer totalStock,
+                Integer availableStock, String status) {
+            this(slotId, slotIndex, startTime, endTime, price, bookingMode, totalStock, availableStock, status, false, false);
+        }
     }
 
     public record TableSlotRowVO(

@@ -1,5 +1,5 @@
 <template>
-  <el-config-provider :locale="zhCn">
+  <el-config-provider :locale="zhCn" :message="messageConfig">
     <div v-if="!authState.token" class="app-shell">
       <AuthView :venue="currentVenue" @authenticated="onAuthenticated" />
     </div>
@@ -71,6 +71,11 @@ const currentVenue = ref(null)
 const activeTab = ref('booking')
 const activeSpace = ref('player')
 const profileOpen = ref(false)
+const messageConfig = {
+  offset: 78,
+  grouping: true,
+  max: 3
+}
 
 const bookingRef = ref(null)
 const matchRef = ref(null)

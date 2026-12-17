@@ -25,6 +25,8 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+      ports:
+        - "3306:3306"
 
   redis:
     image: redis:7-alpine
@@ -41,6 +43,8 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+    ports:
+      - "6379:6379"
 
   rmqnamesrv:
     image: apache/rocketmq:5.3.1
@@ -52,6 +56,8 @@ services:
     command: sh mqnamesrv
     networks:
       - donglin-net
+    ports:
+      - "9876:9876"
 
   rmqbroker:
     image: apache/rocketmq:5.3.1
@@ -67,6 +73,9 @@ services:
     command: sh mqbroker -c /home/rocketmq/broker.conf
     networks:
       - donglin-net
+    ports:
+      - "10909:10909"
+      - "10911:10911"
 
   rmq-init:
     image: apache/rocketmq:5.3.1
@@ -105,7 +114,7 @@ services:
       rmq-init:
         condition: service_completed_successfully
     ports:
-      - "8082:8082"
+      - "8087:8082"
     environment:
       TZ: Asia/Shanghai
       DONGLIN_DB_URL: jdbc:mysql://mysql:3306/donglin?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false

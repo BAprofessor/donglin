@@ -1,9 +1,13 @@
 package com.donglin.tabletennis.waitlist;
 
+import com.donglin.tabletennis.auth.entity.SysUser;
 import com.donglin.tabletennis.auth.mapper.SysUserMapper;
 import com.donglin.tabletennis.booking.BookingCoreService;
 import com.donglin.tabletennis.booking.entity.BookingOrder;
+import com.donglin.tabletennis.booking.mapper.BookingOrderItemMapper;
 import com.donglin.tabletennis.cache.StockLuaService;
+import com.donglin.tabletennis.common.BusinessException;
+import com.donglin.tabletennis.common.ErrorCode;
 import com.donglin.tabletennis.common.SnowflakeIdGenerator;
 import com.donglin.tabletennis.mq.MqConsumeService;
 import com.donglin.tabletennis.mq.MqConstants;
@@ -24,6 +28,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -51,6 +56,8 @@ class WaitlistServiceTest {
 
     @Mock
     private PingpongTableSlotMapper slotMapper;
+    @Mock
+    private BookingOrderItemMapper orderItemMapper;
     @Mock
     private WaitlistOrderMapper waitlistOrderMapper;
     @Mock
@@ -81,9 +88,51 @@ class WaitlistServiceTest {
             return callback.doInTransaction(mock(TransactionStatus.class));
         });
         waitlistService = new WaitlistService(
-                slotMapper, waitlistOrderMapper, sysUserMapper, new SnowflakeIdGenerator(1, 1),
+                slotMapper, orderItemMapper, waitlistOrderMapper, sysUserMapper, new SnowflakeIdGenerator(1, 1),
                 stringRedisTemplate, stockLuaService, slotBitmapService, bookingCoreService,
                 mqConsumeService, consumeRecordMapper, mqProducerService, transactionTemplate);
+    }
+
+    @Test
+    void joinWaitlistRejectsWhenUserAlreadyHoldsSlot() {
+        PingpongTableSlot slot = tableSlot(201L);
+        slot.setAvailableStock(0);
+        slot.setStatus(PingpongTableSlot.STATUS_LOCKED);
+
+        when(slotMapper.selectById(201L)).thenReturn(slot);
+        when(orderItemMapper.countActiveUserHoldingSlot(1001L, 201L)).thenReturn(1L);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> waitlistService.joinWaitlist(1001L, "wl-self-1", 201L));
+
+        assertEquals(ErrorCode.ORDER_STATE_INVALID, ex.getErrorCode());
+        verify(sysUserMapper, never()).deductBalance(anyLong(), any());
+        verify(waitlistOrderMapper, never()).insert(any(WaitlistOrder.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void joinWaitlistSucceedsWhenSlotHeldByAnotherUser() {
+        PingpongTableSlot slot = tableSlot(201L);
+        slot.setAvailableStock(0);
+        slot.setStatus(PingpongTableSlot.STATUS_LOCKED);
+        SysUser user = new SysUser();
+        user.setId(1002L);
+        user.setCreditScore(100);
+        ZSetOperations<String, String> zSetOps = mock(ZSetOperations.class);
+
+        when(slotMapper.selectById(201L)).thenReturn(slot);
+        when(orderItemMapper.countActiveUserHoldingSlot(1002L, 201L)).thenReturn(0L);
+        when(sysUserMapper.selectById(1002L)).thenReturn(user);
+        when(sysUserMapper.deductBalance(1002L, slot.getPrice())).thenReturn(1);
+        when(stringRedisTemplate.opsForZSet()).thenReturn(zSetOps);
+        when(zSetOps.count(any(), eq(Double.NEGATIVE_INFINITY), any(Double.class))).thenReturn(2L);
+
+        WaitlistService.WaitlistJoinResult res = waitlistService.joinWaitlist(1002L, "wl-other-1", 201L);
+
+        assertEquals(201L, res.slotId());
+        assertEquals(3L, res.currentRank());
+        verify(waitlistOrderMapper).insert(any(WaitlistOrder.class));
     }
 
     @Test

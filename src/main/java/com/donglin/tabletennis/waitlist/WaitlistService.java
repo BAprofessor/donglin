@@ -5,6 +5,7 @@ import com.donglin.tabletennis.auth.entity.SysUser;
 import com.donglin.tabletennis.auth.mapper.SysUserMapper;
 import com.donglin.tabletennis.booking.BookingCoreService;
 import com.donglin.tabletennis.booking.entity.BookingOrder;
+import com.donglin.tabletennis.booking.mapper.BookingOrderItemMapper;
 import com.donglin.tabletennis.cache.RedisKeyConstants;
 import com.donglin.tabletennis.cache.StockLuaService;
 import com.donglin.tabletennis.common.BusinessException;
@@ -48,6 +49,7 @@ public class WaitlistService {
     private static final long WAITLIST_CUTOFF_BEFORE_START_HOURS = 1L;
 
     private final PingpongTableSlotMapper slotMapper;
+    private final BookingOrderItemMapper orderItemMapper;
     private final WaitlistOrderMapper waitlistOrderMapper;
     private final SysUserMapper sysUserMapper;
     private final SnowflakeIdGenerator idGenerator;
@@ -72,8 +74,14 @@ public class WaitlistService {
         if (!PingpongTableSlot.RESOURCE_TABLE.equals(slot.getResourceType())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "共享发球机暂不支持候补排队");
         }
+        if (PingpongTableSlot.STATUS_OFFLINE.equals(slot.getStatus())) {
+            throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "该时段暂未开放预订");
+        }
         if (slot.getAvailableStock() != null && slot.getAvailableStock() > 0) {
             throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "当前球台仍有空闲库存，请直接预订");
+        }
+        if (orderItemMapper.countActiveUserHoldingSlot(userId, slotId) > 0) {
+            throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "您已预订或参与该时段，无需加入候补");
         }
 
         LocalDateTime slotStart = LocalDateTime.of(slot.getBookingDate(), slot.getStartTime());

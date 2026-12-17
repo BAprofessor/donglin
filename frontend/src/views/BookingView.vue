@@ -30,6 +30,8 @@
           <span class="legend-chip"><i class="swatch free"></i>可预订</span>
           <span class="legend-chip"><i class="swatch hot"></i>黄金热门</span>
           <span class="legend-chip"><i class="swatch picked"></i>已选择</span>
+          <span class="legend-chip"><i class="swatch mine"></i>我的预订</span>
+          <span class="legend-chip"><i class="swatch waitlisted"></i>候补中</span>
           <span class="legend-chip"><i class="swatch full"></i>已约满(可候补)</span>
           <span class="legend-chip"><i class="swatch match"></i>推荐空台</span>
           <el-button circle size="small" :loading="loadingGrid" title="刷新场地状态" @click="loadGrid">
@@ -137,13 +139,15 @@
                 v-for="cell in row.slots"
                 :key="cell.slotId"
                 class="slot-td"
-                :class="cellClass(cell)"
+                :class="cellClass(cell, row.tableType)"
                 @click="handleCellClick(row, cell)"
               >
                 <div class="td-price">¥{{ Number(cell.price).toFixed(0) }}</div>
                 <div class="td-state">
                   <template v-if="selectedMap.has(cell.slotId)">已选</template>
                   <template v-else-if="cell.status === 'OFFLINE'">维护</template>
+                  <template v-else-if="cell.bookedByMe">已订</template>
+                  <template v-else-if="cell.waitlistedByMe">候补中</template>
                   <template v-else-if="cell.availableStock > 0">可订</template>
                   <template v-else>候补</template>
                 </div>
@@ -164,7 +168,7 @@
                 v-for="cell in gridData.robotPool.slots"
                 :key="cell.slotId"
                 class="slot-td"
-                :class="cellClass(cell)"
+                :class="cellClass(cell, gridData.robotPool.tableType)"
                 @click="handleCellClick(gridData.robotPool, cell)"
               >
                 <div class="td-price">¥{{ Number(cell.price).toFixed(0) }}</div>
@@ -490,12 +494,17 @@ function clearFilter() {
   matchedSlotIds.value = new Set()
 }
 
-function cellClass(cell) {
+function cellClass(cell, tableType) {
   const classes = []
+  const isRobot = tableType === 'ROBOT'
   if (selectedMap.has(cell.slotId)) {
     classes.push('is-selected')
   } else if (cell.status === 'OFFLINE') {
     classes.push('is-offline')
+  } else if (!isRobot && cell.bookedByMe) {
+    classes.push('is-mine')
+  } else if (!isRobot && cell.waitlistedByMe) {
+    classes.push('is-waitlisted')
   } else if (cell.availableStock <= 0 || cell.status !== 'AVAILABLE') {
     classes.push('is-full')
   } else if (cell.bookingMode === 'HOT_ASYNC') {
@@ -516,6 +525,14 @@ async function handleCellClick(row, cell) {
   }
   if (cell.status === 'OFFLINE') {
     ElMessage.info('该时段暂未开放预订')
+    return
+  }
+  if (row.tableType !== 'ROBOT' && cell.bookedByMe) {
+    ElMessage.info('您已预订或参与该时段，可前往“我的订单”查看详情')
+    return
+  }
+  if (row.tableType !== 'ROBOT' && cell.waitlistedByMe) {
+    ElMessage.info('您已在该时段候补队列中，可前往“我的订单”查看进度')
     return
   }
   if (cell.availableStock > 0 && cell.status === 'AVAILABLE') {
@@ -545,6 +562,7 @@ async function handleCellClick(row, cell) {
     const reqId = `wl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const res = await waitlistApi.join(reqId, cell.slotId)
     ElMessage.success(`已加入候补，当前预估排第 ${res.currentRank} 位`)
+    await loadGrid()
     await refreshMe()
     emit('order-updated')
   } catch {
@@ -743,6 +761,8 @@ defineExpose({ loadGrid, selectedDate })
 .swatch.free { background: #ecfdf5; border: 1px solid #34d399; }
 .swatch.hot { background: #fff7ed; border: 1px solid #fb923c; }
 .swatch.picked { background: #2563eb; }
+.swatch.mine { background: #eef2ff; border: 1px solid #6366f1; }
+.swatch.waitlisted { background: #faf5ff; border: 1px solid #c084fc; }
 .swatch.full { background: #f1f5f9; border: 1px solid #cbd5e1; }
 .swatch.match { background: #ffffff; border: 2px solid #10b981; }
 
@@ -887,6 +907,18 @@ defineExpose({ loadGrid, selectedDate })
   border: 1px solid #1d4ed8;
   color: #ffffff;
   box-shadow: 0 4px 10px rgba(37, 99, 235, 0.25);
+}
+
+.slot-td.is-mine {
+  background: #eef2ff;
+  border: 1px solid #818cf8;
+  color: #3730a3;
+}
+
+.slot-td.is-waitlisted {
+  background: #faf5ff;
+  border: 1px solid #d8b4fe;
+  color: #7e22ce;
 }
 
 .slot-td.is-full {

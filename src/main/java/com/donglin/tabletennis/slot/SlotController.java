@@ -1,13 +1,18 @@
 package com.donglin.tabletennis.slot;
 
+import com.donglin.tabletennis.auth.AuthController;
+import com.donglin.tabletennis.auth.AuthService;
+import com.donglin.tabletennis.auth.LoginUser;
 import com.donglin.tabletennis.common.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.util.StringUtils;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,6 +37,7 @@ import java.util.List;
 public class SlotController {
 
     private final SlotService slotService;
+    private final AuthService authService;
 
     @Operation(summary = "生成指定球馆某日全天28个半小时时间槽并初始化BitMap与热点库存")
     @PostMapping("/generate")
@@ -74,11 +80,20 @@ public class SlotController {
         return ApiResponse.ok(slotService.getVenueTimeline(venueId, date));
     }
 
-    @Operation(summary = "查询全馆某日球台与发球机完整网格（含slotId、价格、模式及28bit位图）")
+    @Operation(summary = "查询全馆某日球台与发球机完整网格（含slotId、价格、模式、用户归属标记及28bit位图）")
     @GetMapping("/grid")
     public ApiResponse<SlotService.VenueSlotGridVO> grid(
             @RequestParam @NotNull @Positive Long venueId,
-            @RequestParam @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
-        return ApiResponse.ok(slotService.getVenueSlotGrid(venueId, date));
+            @RequestParam @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            HttpServletRequest request) {
+        Long currentUserId = null;
+        String token = AuthController.extractBearerToken(request);
+        if (StringUtils.hasText(token)) {
+            LoginUser loginUser = authService.resolveToken(token);
+            if (loginUser != null) {
+                currentUserId = loginUser.getUserId();
+            }
+        }
+        return ApiResponse.ok(slotService.getVenueSlotGrid(venueId, date, currentUserId));
     }
 }
