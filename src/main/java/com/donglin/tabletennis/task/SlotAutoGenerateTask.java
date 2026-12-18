@@ -19,9 +19,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * 启动检查 + 每日定时自动生成未来 N 天号源任务，确保球馆每日可约时间槽不断档。
- *
- * @author donglin
+ * 启动检查 + 每日定时自动生成未来 N 天号源任务。
  */
 @Slf4j
 @Component
@@ -36,28 +34,17 @@ public class SlotAutoGenerateTask {
 
     @Value("${donglin.slot.auto-generate-enabled:true}")
     private boolean enabled = true;
-
     @Value("${donglin.slot.auto-generate-ahead-days:3}")
     private int aheadDays = 3;
-
     @Value("${donglin.slot.auto-generate-hot:true}")
     private boolean markGoldenHoursHot = true;
 
     @EventListener(ApplicationReadyEvent.class)
-    public void ensureUpcomingSlotsOnStartup() {
-        ensureUpcomingSlots();
-    }
-
     @Scheduled(cron = "${donglin.slot.auto-generate-cron:0 5 0 * * ?}")
-    public void ensureUpcomingSlotsDaily() {
+    public void ensureUpcomingSlotsScheduled() {
         ensureUpcomingSlots();
     }
 
-    /**
-     * 为所有营业中球馆补齐今天起未来 aheadDays 天（共 aheadDays + 1 天）的时间槽。
-     *
-     * @return 本次实际新建的时间槽总数
-     */
     public int ensureUpcomingSlots() {
         if (!enabled) {
             return 0;
@@ -72,14 +59,11 @@ public class SlotAutoGenerateTask {
             for (int offset = 0; offset <= safeAheadDays; offset++) {
                 LocalDate targetDate = today.plusDays(offset);
                 String lockKey = RedisKeyConstants.slotAutoGenerateLockKey(venue.getId(), targetDate);
-                Boolean locked = stringRedisTemplate.opsForValue().setIfAbsent(lockKey, "1", LOCK_TTL);
-                if (!Boolean.TRUE.equals(locked)) {
+                if (!Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(lockKey, "1", LOCK_TTL))) {
                     continue;
                 }
                 try {
-                    SlotService.GenerateResult result =
-                            slotService.generateDailySlots(venue.getId(), targetDate, markGoldenHoursHot);
-                    totalCreated += result.createdSlots();
+                    totalCreated += slotService.generateDailySlots(venue.getId(), targetDate, markGoldenHoursHot).createdSlots();
                 } catch (Exception ex) {
                     log.warn("Auto generate slots failed: venueId={}, date={}", venue.getId(), targetDate, ex);
                 } finally {
@@ -91,7 +75,6 @@ public class SlotAutoGenerateTask {
                 }
             }
         }
-
         if (totalCreated > 0) {
             log.info("Auto generated upcoming slots: venues={}, aheadDays={}, createdSlots={}",
                     venues.size(), safeAheadDays, totalCreated);

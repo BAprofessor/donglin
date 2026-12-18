@@ -12,25 +12,16 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
-import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
 import java.util.List;
 
 /**
  * 积分分级约球接口。
- *
- * @author donglin
  */
 @Tag(name = "积分约球拼台")
 @Validated
@@ -46,18 +37,16 @@ public class MatchPlayController {
     @PostMapping
     public ApiResponse<MatchPlayService.MatchRoomDetailVO> createRoom(
             @Valid @RequestBody CreateMatchRoomRequest req) {
-        Long userId = UserContext.requireUser().getUserId();
         return ApiResponse.ok(matchPlayService.createMatchRoom(
-                userId, req.getRequestId(), req.getVenueId(), req.getSlotIds(),
-                req.getMinEloScore(), req.getMaxEloScore(), req.getTargetPlayers()));
+                UserContext.requireUser().getUserId(), req.requestId(), req.venueId(), req.slotIds(),
+                req.minEloScore(), req.maxEloScore(), req.targetPlayers()));
     }
 
     @Operation(summary = "加入积分约球局（校验业余积分并并发条件成局）")
     @RateLimit(scope = "match_join", windowSeconds = 10, maxRequests = 15)
     @PostMapping("/{roomId}/join")
     public ApiResponse<MatchPlayService.MatchRoomDetailVO> joinRoom(@PathVariable @Positive Long roomId) {
-        Long userId = UserContext.requireUser().getUserId();
-        return ApiResponse.ok(matchPlayService.joinMatchRoom(userId, roomId));
+        return ApiResponse.ok(matchPlayService.joinMatchRoom(UserContext.requireUser().getUserId(), roomId));
     }
 
     @Operation(summary = "查询可加入的约球局列表（支持按积分区间筛选）")
@@ -75,18 +64,17 @@ public class MatchPlayController {
         return ApiResponse.ok(matchPlayService.getRoomDetail(roomId));
     }
 
-    @Data
-    public static class CreateMatchRoomRequest {
-        @NotBlank(message = "requestId 不能为空")
-        private String requestId;
-        @NotNull(message = "venueId 不能为空")
-        private Long venueId;
-        @NotEmpty(message = "slotIds 不能为空")
-        private List<Long> slotIds;
-        @Min(0)
-        private int minEloScore = 0;
-        @Min(0)
-        private int maxEloScore = 3000;
-        private int targetPlayers = 2;
+    public record CreateMatchRoomRequest(
+            @NotBlank(message = "requestId 不能为空") String requestId,
+            @NotNull(message = "venueId 不能为空") Long venueId,
+            @NotEmpty(message = "slotIds 不能为空") List<Long> slotIds,
+            @Min(0) Integer minEloScore,
+            @Min(0) Integer maxEloScore,
+            Integer targetPlayers) {
+        public CreateMatchRoomRequest {
+            minEloScore = minEloScore == null ? 0 : minEloScore;
+            maxEloScore = maxEloScore == null ? 3000 : maxEloScore;
+            targetPlayers = targetPlayers == null ? 2 : targetPlayers;
+        }
     }
 }

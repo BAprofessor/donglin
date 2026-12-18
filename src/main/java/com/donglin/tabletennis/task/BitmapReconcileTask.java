@@ -14,17 +14,12 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * 每 5 分钟基于 MySQL table_slot 实际状态全量校准未来 N 天球台 BitMap。
- *
- * @author donglin
+ * 每 5 分钟基于 MySQL 实际状态全量校准未来 N 天球台 BitMap。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class BitmapReconcileTask {
-
-    private static final long FIXED_DELAY_MS = 300_000L;
-    private static final long INITIAL_DELAY_MS = 60_000L;
 
     private final VenueMapper venueMapper;
     private final SlotBitmapService slotBitmapService;
@@ -32,7 +27,7 @@ public class BitmapReconcileTask {
     @Value("${donglin.bitmap.reconcile-days:7}")
     private int reconcileDays;
 
-    @Scheduled(fixedDelay = FIXED_DELAY_MS, initialDelay = INITIAL_DELAY_MS)
+    @Scheduled(fixedDelay = 300_000L, initialDelay = 60_000L)
     public void reconcileBitmaps() {
         List<Venue> venues = venueMapper.selectList(
                 new LambdaQueryWrapper<Venue>().eq(Venue::getStatus, Venue.STATUS_OPEN));

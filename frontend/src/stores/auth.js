@@ -17,10 +17,10 @@ export function clearAuth() {
   localStorage.removeItem(TOKEN_KEY)
 }
 
-export async function loginWithCredentials(username, password) {
+async function authenticate(requestFn) {
   authState.loading = true
   try {
-    const res = await authApi.login(username, password)
+    const res = await requestFn()
     authState.token = res.token
     localStorage.setItem(TOKEN_KEY, res.token)
     await refreshMe()
@@ -30,18 +30,8 @@ export async function loginWithCredentials(username, password) {
   }
 }
 
-export async function registerAccount(payload) {
-  authState.loading = true
-  try {
-    const res = await authApi.register(payload)
-    authState.token = res.token
-    localStorage.setItem(TOKEN_KEY, res.token)
-    await refreshMe()
-    return res
-  } finally {
-    authState.loading = false
-  }
-}
+export const loginWithCredentials = (username, password) => authenticate(() => authApi.login(username, password))
+export const registerAccount = (payload) => authenticate(() => authApi.register(payload))
 
 export async function refreshMe() {
   if (!authState.token) {
@@ -50,9 +40,7 @@ export async function refreshMe() {
   }
   authState.initializing = true
   try {
-    const me = await authApi.me()
-    authState.user = me
-    return me
+    return (authState.user = await authApi.me())
   } catch {
     clearAuth()
     return null
@@ -63,16 +51,12 @@ export async function refreshMe() {
 
 export async function logoutUser() {
   try {
-    if (authState.token) {
-      await authApi.logout()
-    }
+    if (authState.token) await authApi.logout()
   } finally {
     clearAuth()
   }
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('donglin-unauthorized', () => {
-    clearAuth()
-  })
+  window.addEventListener('donglin-unauthorized', clearAuth)
 }

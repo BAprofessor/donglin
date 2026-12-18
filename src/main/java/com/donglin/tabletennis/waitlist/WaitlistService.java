@@ -38,8 +38,6 @@ import java.util.Objects;
 
 /**
  * 热门球台 ZSet 候补排队与顺序自动递补服务。
- *
- * @author donglin
  */
 @Slf4j
 @Service
@@ -62,9 +60,6 @@ public class WaitlistService {
     private final MqProducerService mqProducerService;
     private final TransactionTemplate transactionTemplate;
 
-    /**
-     * 加入热门球台候补排队池：冻结金额 -> 落库 waitlist_order -> 提交后压入 Redis ZSet。
-     */
     @Transactional(rollbackFor = Exception.class)
     public WaitlistJoinResult joinWaitlist(Long userId, String requestId, Long slotId) {
         PingpongTableSlot slot = slotMapper.selectById(slotId);
@@ -109,7 +104,6 @@ public class WaitlistService {
         waitlist.setFrozenAmount(slot.getPrice());
         waitlist.setStatus(WaitlistOrder.STATUS_WAITING);
         waitlist.setExpireTime(expireTime);
-
         try {
             waitlistOrderMapper.insert(waitlist);
         } catch (DuplicateKeyException ex) {
@@ -120,51 +114,36 @@ public class WaitlistService {
         String zsetKey = RedisKeyConstants.waitlistKey(slotId);
         Instant expireInstant = slotStart.atZone(ZoneId.systemDefault()).toInstant();
         Long ahead = stringRedisTemplate.opsForZSet().count(zsetKey, Double.NEGATIVE_INFINITY, score);
-
         mqProducerService.runAfterCommit(() -> {
             stringRedisTemplate.opsForZSet().add(zsetKey, String.valueOf(waitlistId), score);
             stringRedisTemplate.expireAt(zsetKey, expireInstant);
         });
-
         return new WaitlistJoinResult(waitlistId, slotId, score, ahead == null ? 1L : ahead + 1L);
     }
 
-    /**
-     * 取消候补并退还冻结金额。
-     */
     @Transactional(rollbackFor = Exception.class)
     public WaitlistOrder cancelWaitlist(Long userId, Long waitlistId) {
         WaitlistOrder waitlist = waitlistOrderMapper.selectById(waitlistId);
         if (waitlist == null || !Objects.equals(waitlist.getUserId(), userId)) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "候补单不存在");
         }
-        int updated = waitlistOrderMapper.markCancelled(waitlistId, userId);
-        if (updated == 0) {
+        if (waitlistOrderMapper.markCancelled(waitlistId, userId) == 0) {
             throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "当前候补单状态不允许取消");
         }
         sysUserMapper.refundBalance(userId, waitlist.getFrozenAmount());
-
         mqProducerService.runAfterCommit(() ->
                 stringRedisTemplate.opsForZSet().remove(
-                        RedisKeyConstants.waitlistKey(waitlist.getSlotId()),
-                        String.valueOf(waitlistId)));
+                        RedisKeyConstants.waitlistKey(waitlist.getSlotId()), String.valueOf(waitlistId)));
         return waitlistOrderMapper.selectById(waitlistId);
     }
 
-    /**
-     * 单线程顺序处理某个 slotId 的释放事件：
-     * 优先只读窥视 Redis ZSet 队头候补并在 DB 事务提交后执行 ZREM（防止事务异常回滚丢队）；
-     * 队列为空时归还公海池库存与 BitMap。
-     */
     public void handleSlotReleased(SlotReleasedMessage msg) {
-        Long alreadyClaimed = consumeRecordMapper.selectCount(
-                new LambdaQueryWrapper<MqConsumeRecord>()
-                        .eq(MqConsumeRecord::getConsumerGroup, MqConstants.GROUP_WAITLIST)
-                        .eq(MqConsumeRecord::getBusinessKey, msg.getReleaseEventId()));
+        Long alreadyClaimed = consumeRecordMapper.selectCount(new LambdaQueryWrapper<MqConsumeRecord>()
+                .eq(MqConsumeRecord::getConsumerGroup, MqConstants.GROUP_WAITLIST)
+                .eq(MqConsumeRecord::getBusinessKey, msg.getReleaseEventId()));
         if (alreadyClaimed != null && alreadyClaimed > 0) {
             return;
         }
-
         PingpongTableSlot slot = slotMapper.selectById(msg.getSlotId());
         if (slot == null) {
             return;
@@ -179,20 +158,17 @@ public class WaitlistService {
                 FulfillAttempt attempt = tryFulfillWaitlistInTx(waitlistId, slot, msg.getReleaseEventId());
                 if (attempt.outcome() == FulfillOutcome.FULFILLED) {
                     removeWaitlistAfterCommit(slot.getId(), waitlistId);
-                    BookingOrder fulfilledOrder = attempt.order();
+                    BookingOrder order = attempt.order();
                     log.info("Waitlist auto-fulfilled: waitlistId={}, slotId={}, newOrderId={}, userId={}",
-                            waitlistId, slot.getId(), fulfilledOrder.getId(), fulfilledOrder.getUserId());
+                            waitlistId, slot.getId(), order.getId(), order.getUserId());
                     return;
                 }
                 if (attempt.outcome() == FulfillOutcome.ALREADY_CONSUMED) {
                     return;
                 }
-                // SKIPPED（已取消/已过期/不存在）：清理该无效队头后再看下一位（若 Redis 异常直接抛出触发 MQ 重试，防止死循环）
                 stockLuaService.removeWaitlistId(slot.getId(), waitlistId);
             }
         }
-
-        // 无有效候补（或为发球机资源）：正式归还公海池库存 + Redis + BitMap
         restoreSlotToPublicPoolInTx(slot, msg.getReleaseEventId());
     }
 
@@ -208,19 +184,14 @@ public class WaitlistService {
                 }
                 return new FulfillAttempt(FulfillOutcome.SKIPPED, null);
             }
-
             if (!mqConsumeService.tryClaim(
-                    MqConstants.GROUP_WAITLIST,
-                    releaseEventId,
-                    MqConstants.DONGLIN_WAITLIST_TOPIC,
-                    MqConsumeRecord.STATUS_SUCCESS)) {
+                    MqConstants.GROUP_WAITLIST, releaseEventId,
+                    MqConstants.DONGLIN_WAITLIST_TOPIC, MqConsumeRecord.STATUS_SUCCESS)) {
                 return new FulfillAttempt(FulfillOutcome.ALREADY_CONSUMED, null);
             }
-
             BookingOrder order = bookingCoreService.createWaitlistFulfilledOrderInTx(
                     waitlistId, waitlist.getUserId(), slot, waitlist.getFrozenAmount());
-            int rows = waitlistOrderMapper.markFulfilled(waitlistId, order.getId());
-            if (rows == 0) {
+            if (waitlistOrderMapper.markFulfilled(waitlistId, order.getId()) == 0) {
                 status.setRollbackOnly();
                 return new FulfillAttempt(FulfillOutcome.SKIPPED, null);
             }
@@ -238,28 +209,16 @@ public class WaitlistService {
         }
     }
 
-    private enum FulfillOutcome {
-        FULFILLED,
-        ALREADY_CONSUMED,
-        SKIPPED
-    }
-
-    private record FulfillAttempt(FulfillOutcome outcome, BookingOrder order) {
-    }
-
     private void restoreSlotToPublicPoolInTx(PingpongTableSlot slot, String releaseEventId) {
         Boolean restored = transactionTemplate.execute(status -> {
             if (!mqConsumeService.tryClaim(
-                    MqConstants.GROUP_WAITLIST,
-                    releaseEventId,
-                    MqConstants.DONGLIN_WAITLIST_TOPIC,
-                    MqConsumeRecord.STATUS_SUCCESS)) {
+                    MqConstants.GROUP_WAITLIST, releaseEventId,
+                    MqConstants.DONGLIN_WAITLIST_TOPIC, MqConsumeRecord.STATUS_SUCCESS)) {
                 return Boolean.FALSE;
             }
             slotMapper.batchRestoreStock(List.of(slot.getId()));
             return Boolean.TRUE;
         });
-
         if (Boolean.TRUE.equals(restored)) {
             stockLuaService.restoreStockIfPresent(slot.getVenueId(), slot.getId());
             if (PingpongTableSlot.RESOURCE_TABLE.equals(slot.getResourceType())) {
@@ -272,29 +231,28 @@ public class WaitlistService {
     }
 
     public List<WaitlistOrder> listMyWaitlists(Long userId) {
-        return waitlistOrderMapper.selectList(
-                new LambdaQueryWrapper<WaitlistOrder>()
-                        .eq(WaitlistOrder::getUserId, userId)
-                        .orderByDesc(WaitlistOrder::getCreateTime));
+        return waitlistOrderMapper.selectList(new LambdaQueryWrapper<WaitlistOrder>()
+                .eq(WaitlistOrder::getUserId, userId).orderByDesc(WaitlistOrder::getCreateTime));
     }
 
     public WaitlistRankVO getQueueRank(Long userId, Long slotId) {
-        WaitlistOrder waitlist = waitlistOrderMapper.selectOne(
-                new LambdaQueryWrapper<WaitlistOrder>()
-                        .eq(WaitlistOrder::getUserId, userId)
-                        .eq(WaitlistOrder::getActiveKey, slotId));
+        WaitlistOrder waitlist = waitlistOrderMapper.selectOne(new LambdaQueryWrapper<WaitlistOrder>()
+                .eq(WaitlistOrder::getUserId, userId).eq(WaitlistOrder::getActiveKey, slotId));
         String key = RedisKeyConstants.waitlistKey(slotId);
         Long total = stringRedisTemplate.opsForZSet().zCard(key);
+        long safeTotal = total == null ? 0L : total;
         if (waitlist == null) {
-            return new WaitlistRankVO(slotId, null, null, total == null ? 0L : total);
+            return new WaitlistRankVO(slotId, null, null, safeTotal);
         }
         Long rank = stringRedisTemplate.opsForZSet().rank(key, String.valueOf(waitlist.getId()));
-        return new WaitlistRankVO(slotId, waitlist.getId(), rank == null ? null : rank + 1, total == null ? 0L : total);
+        return new WaitlistRankVO(slotId, waitlist.getId(), rank == null ? null : rank + 1, safeTotal);
     }
 
-    public record WaitlistJoinResult(Long waitlistId, Long slotId, double score, Long currentRank) {
-    }
+    private enum FulfillOutcome { FULFILLED, ALREADY_CONSUMED, SKIPPED }
 
-    public record WaitlistRankVO(Long slotId, Long waitlistId, Long rank, Long totalWaiting) {
-    }
+    private record FulfillAttempt(FulfillOutcome outcome, BookingOrder order) {}
+
+    public record WaitlistJoinResult(Long waitlistId, Long slotId, double score, Long currentRank) {}
+
+    public record WaitlistRankVO(Long slotId, Long waitlistId, Long rank, Long totalWaiting) {}
 }
