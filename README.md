@@ -26,14 +26,14 @@
 | 前端 | Vue 3.5、Vite 6、Element Plus 2.9、Axios（5 个视图、单页工作台） |
 | 部署 | Docker Compose（MySQL + Redis + NameServer + Broker + 后端 + Nginx 前端） |
 
-规模：78 个主 Java 类、7 个 Controller / 39 个接口、10 张表、13 个测试类（12 个纯离线单元测试 + 1 个真环境并发集成测试）。
+规模：71 个主 Java 类、7 个 Controller / 39 个接口、10 张表、14 个测试类（13 个纯离线单元测试类共 48 个用例 + 1 个真环境并发集成测试）。
 
 ## 3. 系统结构
 
 ```mermaid
 flowchart LR
     U[浏览器<br/>Vue3 工作台] -->|/api 反向代理| N[Nginx<br/>:8088]
-    N --> B[Spring Boot<br/>:8082]
+    N --> B[Spring Boot<br/>:8087]
     B --> M[(MySQL 8.4<br/>订单与流水)]
     B --> R[(Redis 7<br/>BitMap / 预扣 / 候补)]
     B --> Q[RocketMQ 5<br/>削峰 / 定时 / 顺序]
@@ -86,7 +86,7 @@ Lua 脚本（`resources/lua/slot_pre_deduct.lua`）在一个原子执行单元�
 
 ### 4.5 候补递补与约球流局 → ZSet 排队 + 顺序消息无空窗转正 + 两级延迟补偿
 
-**候补**：ZSet 的 score 为 `入队秒时间戳 − 守约信用分 × 10`（`waitlist/WaitlistScoreCalculator.java`），同信用先到先得，每高 1 分信用分相当于提前 10 秒。退订、关单、流局时**故意不把槽位改回 `AVAILABLE` 也不改 BitMap**，消除公海抢票空窗；随后向 `DONGLIN_WAITLIST_TOPIC` 发送**以 `slotId` 为 HashKey 的顺序消息**，消费端（`ConsumeMode.ORDERLY`）使用**只读窥视 `ZRANGE 0 0`（`peekTopWaitlistId`）+ 编程式事务直接生成 `WAITLIST_TURN / BOOKED` 正式单 + 事务提交后再 `ZREM`**（替代已弃用的 `ZPOPMIN` 防止事务回滚丢队），候补队列耗尽才将库存与位图归还公海池。
+**候补**：ZSet 的 score 为 `入队秒时间戳 − 守约信用分 × 10`（`waitlist/WaitlistScoreCalculator.java`），同信用先到先得，每高 1 分信用分相当于提前 10 秒。退订、关单、流局时**故意不把槽位改回 `AVAILABLE` 也不改 BitMap**，消除公海抢票空窗；随后向 `DONGLIN_WAITLIST_TOPIC` 发送**以 `slotId` 为 HashKey 的顺序消息**，消费端（`ConsumeMode.ORDERLY`）使用**只读窥视 `ZRANGE 0 0`（`peekTopWaitlistId`）+ 编程式事务直接生成 `WAITLIST_TURN / BOOKED` 正式单 + 事务提交后再 `ZREM`**（避免先弹队后事务回滚导致丢队），候补队列耗尽才将库存与位图归还公海池。
 
 **约球**：发起时校验发起人积分是否落在设定区间内（业余积分分级准入），发起人全额预付场费锁定球台；满员用条件更新成局，避免并发超员。
 
@@ -112,18 +112,18 @@ Lua 脚本（`resources/lua/slot_pre_deduct.lua`）在一个原子执行单元�
 
 ```
 src/main/java/com/donglin/tabletennis/
-├── slot/        时间槽、BitMap 检索（BitMap / 窗口 / 时间轴接口）
+├── slot/        时间槽、BitMap 检索（BitMap / 窗口 / 时间轴 / 网格含个人预订与候补归属标记）
 ├── booking/     连场下单：路由分流、同步落单、状态查询
 ├── cache/       Redis Lua 库存预扣与补偿、场馆详情与时段元数据旁路缓存
 ├── waitlist/    候补 ZSet 排队与自动递补
 ├── matchplay/   积分约球、成局、流局退款
-├── task/        预扣对账、位图校准、流局补发、候补过期
-├── mq/          RocketMQ 生产、幂等消费记录
-├── auth/        注册登录、拦截器、注解限流
+├── task/        预扣对账、位图校准、流局补发、候补过期、自动放号
+├── mq/          RocketMQ 生产、集中消费者（MqConsumers）与幂等消费记录
+├── auth/        注册登录、鉴权/管理员/限流拦截器
 ├── admin/       运营后台：看板、订单、球台、放号
-└── common/      统一响应、异常与错误码
-src/main/resources/lua/   预扣 / 补偿脚本（waitlist_pop_one.lua 已弃用，改为只读窥视+提交后 ZREM）
-frontend/                 Vue 3 工作台（预订、约球广场、我的订单、个人中心、管理台）
+└── common/      统一响应、异常与错误码、雪花 ID 与 TraceId
+src/main/resources/lua/   预扣 / 补偿 Lua 脚本（slot_pre_deduct.lua、slot_compensate.lua）
+frontend/                 Vue 3 工作台（预订、约球广场、我的订单、个人中心、管理台及公共 utils）
 ```
 
 ## 7. 数据库设计（10 张表）
@@ -158,7 +158,7 @@ docker compose up -d
 ```
 
 - 前端（Nginx）：`http://127.0.0.1:8088/`
-- 后端 API：`http://127.0.0.1:8082/`，接口文档：`http://127.0.0.1:8082/swagger-ui/index.html`
+- 后端 API：`http://127.0.0.1:8087/`，接口文档：`http://127.0.0.1:8087/swagger-ui/index.html`
 - 编排包含 `rmq-init` 一次性容器，自动创建三个业务 Topic（8 队列）
 - `docker compose down` 停止（保留数据卷），`down -v` 连同数据一起清理
 
@@ -169,16 +169,16 @@ docker compose up -d
 1. 执行 `src/main/resources/db/schema.sql` 与 `data.sql` 建表灌数据。
 2. 复制 `src/main/resources/application-local.yml.example` 为 `application-local.yml` 填本机 MySQL 账号（该文件已在 `.gitignore` 中，不会提交），或用环境变量 `DONGLIN_DB_USERNAME` / `DONGLIN_DB_PASSWORD`。
 3. 起 Redis（6379）与 RocketMQ（NameServer 9876，Broker 需开 `timerWheelEnable=true`、`autoCreateTopicEnable=true`）。
-4. `mvn spring-boot:run` → 后端 8082。
-5. 前端：`cd frontend && npm install && npm run dev` → `http://127.0.0.1:5173`（自动代理 `/api` 到 8082）。
+4. `mvn spring-boot:run` → 后端 8087。
+5. 前端：`cd frontend && npm install && npm run dev` → `http://127.0.0.1:5173`（自动代理 `/api` 到 8087）。
 
 ## 10. 测试
 
 ```bash
-mvn clean test                                  # 12 个单元测试类，不依赖任何中间件
+mvn clean test                                  # 13 个单元测试类（48 个用例），不依赖任何中间件
 ```
 
-覆盖点包括：位图位运算与 u28 转换（`SlotBitmapMathTest`）、候补排队与递补（`WaitlistScoreCalculatorTest`、`WaitlistServiceTest`）、下单路由分流（`BookingRouterServiceTest`）、旁路缓存与脏数据回源（`VenueCacheServiceTest`、`SlotMetaCacheServiceTest`）、预扣对账与自动放号（`PreDeductReconcileTaskTest`、`SlotAutoGenerateTaskTest`）、约球准入（`MatchPlayServiceTest`）、雪花 ID（`SnowflakeIdGeneratorTest`），以及鉴权与后台服务（`AuthServiceTest`、`AdminServiceTest`）。
+覆盖点包括：位图位运算与 u28 转换（`SlotBitmapMathTest`）、时间槽网格归属标记（`SlotServiceTest`）、候补排队与递补（`WaitlistScoreCalculatorTest`、`WaitlistServiceTest`）、下单路由分流（`BookingRouterServiceTest`）、旁路缓存与脏数据回源（`VenueCacheServiceTest`、`SlotMetaCacheServiceTest`）、预扣对账与自动放号（`PreDeductReconcileTaskTest`、`SlotAutoGenerateTaskTest`）、约球准入（`MatchPlayServiceTest`）、雪花 ID（`SnowflakeIdGeneratorTest`），以及鉴权与后台服务（`AuthServiceTest`、`AdminServiceTest`）。
 
 真实中间件全链路并发验证（MySQL + Redis + RocketMQ 就绪后）：
 
