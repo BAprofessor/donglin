@@ -35,9 +35,9 @@ ENV TZ=Asia/Shanghai \
 
 COPY --from=builder /build/target/donglin-tabletennis-*.jar /app/app.jar
 
-EXPOSE 8082
+EXPOSE 8087
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=5 \
-  CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8082' || exit 1
+  CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8087' || exit 1
 
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]
