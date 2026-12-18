@@ -16,14 +16,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * 时间槽只读元数据缓存（Cache-Aside）：
- * 用于预订路由入口零 DB 读完成归属校验、过期校验、发球机识别与冷热分流，
- * 支持空值占位防穿透、随机 TTL 抖动防雪崩及脏缓存自动回源修复。
- *
- * @author donglin
+ * 时间槽只读元数据缓存（Cache-Aside）：支持空值防穿透、随机 TTL 抖动防雪崩及脏缓存回源修复。
  */
 @Slf4j
 @Service
@@ -39,87 +36,49 @@ public class SlotMetaCacheService {
     private final StringRedisTemplate stringRedisTemplate;
     private final PingpongTableSlotMapper slotMapper;
 
-    /**
-     * 批量获取时间槽元数据：优先 Redis MGET，仅对未命中或脏数据回源查库并 Pipeline 回填。
-     */
     public List<SlotMeta> getSlotMetas(List<Long> sortedSlotIds) {
         if (sortedSlotIds == null || sortedSlotIds.isEmpty()) {
             return List.of();
         }
-
-        List<String> keys = sortedSlotIds.stream()
-                .map(RedisKeyConstants::slotMetaKey)
-                .toList();
+        List<String> keys = sortedSlotIds.stream().map(RedisKeyConstants::slotMetaKey).toList();
         List<String> cachedList = stringRedisTemplate.opsForValue().multiGet(keys);
 
         Map<Long, SlotMeta> metaMap = HashMap.newHashMap(sortedSlotIds.size());
         List<Long> missIds = new ArrayList<>();
-
         for (int i = 0; i < sortedSlotIds.size(); i++) {
             Long slotId = sortedSlotIds.get(i);
             String raw = (cachedList != null && i < cachedList.size()) ? cachedList.get(i) : null;
             if (NULL_PLACEHOLDER.equals(raw)) {
                 continue;
             }
-            if (raw != null) {
-                SlotMeta parsed = decode(slotId, raw);
-                if (parsed != null) {
-                    metaMap.put(slotId, parsed);
-                    continue;
-                }
+            SlotMeta parsed = raw == null ? null : decode(slotId, raw);
+            if (parsed != null) {
+                metaMap.put(slotId, parsed);
+            } else {
+                missIds.add(slotId);
             }
-            missIds.add(slotId);
         }
 
         if (!missIds.isEmpty()) {
-            List<PingpongTableSlot> dbSlots = slotMapper.selectOrderedByIds(missIds);
-            List<SlotMeta> foundToCache = new ArrayList<>(dbSlots.size());
-            Map<Long, SlotMeta> dbMetaMap = HashMap.newHashMap(dbSlots.size());
-            for (PingpongTableSlot slot : dbSlots) {
-                SlotMeta meta = toMeta(slot);
-                metaMap.put(meta.slotId(), meta);
-                dbMetaMap.put(meta.slotId(), meta);
-                foundToCache.add(meta);
-            }
-            List<Long> notFoundIds = new ArrayList<>();
-            for (Long missId : missIds) {
-                if (!dbMetaMap.containsKey(missId)) {
-                    notFoundIds.add(missId);
-                }
-            }
-            writeMetasToRedis(foundToCache, notFoundIds);
+            List<SlotMeta> found = slotMapper.selectOrderedByIds(missIds).stream()
+                    .map(SlotMetaCacheService::toMeta).toList();
+            found.forEach(m -> metaMap.put(m.slotId(), m));
+            List<Long> notFoundIds = missIds.stream().filter(id -> !metaMap.containsKey(id)).toList();
+            writeMetasToRedis(found, notFoundIds);
         }
-
-        List<SlotMeta> orderedResult = new ArrayList<>(metaMap.size());
-        for (Long slotId : sortedSlotIds) {
-            SlotMeta meta = metaMap.get(slotId);
-            if (meta != null) {
-                orderedResult.add(meta);
-            }
-        }
-        return orderedResult;
+        return sortedSlotIds.stream().map(metaMap::get).filter(Objects::nonNull).toList();
     }
 
-    /**
-     * 批量写入/刷新时间槽元数据缓存（用于号源生成后预热）。
-     */
     public void cacheSlots(List<PingpongTableSlot> slots) {
         if (slots == null || slots.isEmpty()) {
             return;
         }
         List<SlotMeta> metas = slots.stream()
                 .filter(s -> s != null && s.getId() != null)
-                .map(SlotMetaCacheService::toMeta)
-                .toList();
-        if (metas.isEmpty()) {
-            return;
-        }
+                .map(SlotMetaCacheService::toMeta).toList();
         writeMetasToRedis(metas, List.of());
     }
 
-    /**
-     * 单条写入/刷新时间槽元数据缓存（用于管理员调整时段模式/状态后同步刷新）。
-     */
     public void cacheSlot(PingpongTableSlot slot) {
         if (slot == null || slot.getId() == null) {
             return;
@@ -131,22 +90,13 @@ public class SlotMetaCacheService {
                 Duration.ofSeconds(nextJitteredTtlSeconds()));
     }
 
-    static SlotMeta toMeta(PingpongTableSlot slot) {
-        return new SlotMeta(
-                slot.getId(),
-                slot.getVenueId(),
-                slot.getBookingDate(),
-                slot.getStartTime(),
-                slot.getResourceType(),
-                slot.getBookingMode());
+    static SlotMeta toMeta(PingpongTableSlot s) {
+        return new SlotMeta(s.getId(), s.getVenueId(), s.getBookingDate(), s.getStartTime(),
+                s.getResourceType(), s.getBookingMode());
     }
 
-    static String encode(SlotMeta meta) {
-        return meta.venueId()
-                + "|" + meta.bookingDate()
-                + "|" + meta.startTime()
-                + "|" + meta.resourceType()
-                + "|" + meta.bookingMode();
+    static String encode(SlotMeta m) {
+        return m.venueId() + "|" + m.bookingDate() + "|" + m.startTime() + "|" + m.resourceType() + "|" + m.bookingMode();
     }
 
     static SlotMeta decode(Long slotId, String raw) {
@@ -154,21 +104,13 @@ public class SlotMetaCacheService {
             return null;
         }
         String[] parts = raw.split("\\|", -1);
-        if (parts.length != EXPECTED_PARTS) {
+        if (parts.length != EXPECTED_PARTS || parts[3].isBlank() || parts[4].isBlank()) {
             log.warn("Invalid cached slot meta format for slotId={}, raw={}, fallback to DB", slotId, raw);
             return null;
         }
         try {
-            Long venueId = Long.parseLong(parts[0]);
-            LocalDate bookingDate = LocalDate.parse(parts[1]);
-            LocalTime startTime = LocalTime.parse(parts[2]);
-            String resourceType = parts[3];
-            String bookingMode = parts[4];
-            if (resourceType.isBlank() || bookingMode.isBlank()) {
-                log.warn("Blank enum field in cached slot meta for slotId={}, raw={}, fallback to DB", slotId, raw);
-                return null;
-            }
-            return new SlotMeta(slotId, venueId, bookingDate, startTime, resourceType, bookingMode);
+            return new SlotMeta(slotId, Long.parseLong(parts[0]), LocalDate.parse(parts[1]),
+                    LocalTime.parse(parts[2]), parts[3], parts[4]);
         } catch (Exception ex) {
             log.warn("Failed to parse cached slot meta for slotId={}, raw={}, fallback to DB", slotId, raw, ex);
             return null;
@@ -181,14 +123,16 @@ public class SlotMetaCacheService {
         }
         stringRedisTemplate.executePipelined((RedisCallback<Object>) connection -> {
             for (SlotMeta meta : metas) {
-                byte[] rawKey = RedisKeyConstants.slotMetaKey(meta.slotId()).getBytes(StandardCharsets.UTF_8);
-                byte[] rawVal = encode(meta).getBytes(StandardCharsets.UTF_8);
-                connection.stringCommands().setEx(rawKey, nextJitteredTtlSeconds(), rawVal);
+                connection.stringCommands().setEx(
+                        RedisKeyConstants.slotMetaKey(meta.slotId()).getBytes(StandardCharsets.UTF_8),
+                        nextJitteredTtlSeconds(),
+                        encode(meta).getBytes(StandardCharsets.UTF_8));
             }
             byte[] nullVal = NULL_PLACEHOLDER.getBytes(StandardCharsets.UTF_8);
             for (Long missingId : notFoundIds) {
-                byte[] rawKey = RedisKeyConstants.slotMetaKey(missingId).getBytes(StandardCharsets.UTF_8);
-                connection.stringCommands().setEx(rawKey, NULL_TTL_SECONDS, nullVal);
+                connection.stringCommands().setEx(
+                        RedisKeyConstants.slotMetaKey(missingId).getBytes(StandardCharsets.UTF_8),
+                        NULL_TTL_SECONDS, nullVal);
             }
             return null;
         });
@@ -199,11 +143,6 @@ public class SlotMetaCacheService {
     }
 
     public record SlotMeta(
-            Long slotId,
-            Long venueId,
-            LocalDate bookingDate,
-            LocalTime startTime,
-            String resourceType,
-            String bookingMode) {
-    }
+            Long slotId, Long venueId, LocalDate bookingDate, LocalTime startTime,
+            String resourceType, String bookingMode) {}
 }

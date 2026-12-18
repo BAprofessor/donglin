@@ -22,7 +22,6 @@ import com.donglin.tabletennis.mq.MqProducerService;
 import com.donglin.tabletennis.mq.SlotReleaseReason;
 import com.donglin.tabletennis.mq.entity.MqConsumeRecord;
 import com.donglin.tabletennis.mq.message.MatchAbortMessage;
-import com.donglin.tabletennis.mq.message.SlotReleasedMessage;
 import com.donglin.tabletennis.slot.SlotBitmapService;
 import com.donglin.tabletennis.slot.entity.PingpongTableSlot;
 import com.donglin.tabletennis.slot.mapper.PingpongTableSlotMapper;
@@ -36,15 +35,12 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
- * 积分分级约球与开赛前2小时自动流局服务。
- *
- * @author donglin
+ * 积分分级约球与开赛前 2 小时自动流局服务。
  */
 @Slf4j
 @Service
@@ -69,9 +65,6 @@ public class MatchPlayService {
     private final MqConsumeService mqConsumeService;
     private final MqProducerService mqProducerService;
 
-    /**
-     * 发起积分约球局：锁定球台并由发起人全额预付场费，根据距开赛时间决定直投流局延迟消息或留待二级补发。
-     */
     @Transactional(rollbackFor = Exception.class)
     public MatchRoomDetailVO createMatchRoom(
             Long userId, String requestId, Long venueId, List<Long> rawSlotIds,
@@ -82,10 +75,7 @@ public class MatchPlayService {
         if (minEloScore > maxEloScore) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "积分区间下限不能大于上限");
         }
-        SysUser host = sysUserMapper.selectById(userId);
-        if (host == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        }
+        SysUser host = requireUser(userId);
         if (host.getEloScore() < minEloScore || host.getEloScore() > maxEloScore) {
             throw new BusinessException(ErrorCode.ELO_SCORE_NOT_MATCH, "发起人自身积分不在设定区间内");
         }
@@ -104,74 +94,45 @@ public class MatchPlayService {
             }
         }
         List<PingpongTableSlot> tableSlots = slots.stream()
-                .filter(s -> PingpongTableSlot.RESOURCE_TABLE.equals(s.getResourceType()))
-                .toList();
+                .filter(s -> PingpongTableSlot.RESOURCE_TABLE.equals(s.getResourceType())).toList();
         if (tableSlots.isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "约球局必须至少包含一个球台时段");
         }
-        Set<Long> distinctTables = tableSlots.stream().map(PingpongTableSlot::getTableId).collect(Collectors.toSet());
-        if (distinctTables.size() > 1) {
+        if (tableSlots.stream().map(PingpongTableSlot::getTableId).distinct().count() > 1) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "单次约球只能锁定同一张球台");
         }
-        Set<LocalDate> distinctDates = slots.stream().map(PingpongTableSlot::getBookingDate).collect(Collectors.toSet());
-        if (distinctDates.size() > 1) {
+        if (slots.stream().map(PingpongTableSlot::getBookingDate).distinct().count() > 1) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "单次约球只能选择同一天的时段");
         }
 
-        PingpongTableSlot firstTableSlot = tableSlots.stream()
-                .min((a, b) -> Integer.compare(a.getSlotIndex(), b.getSlotIndex()))
-                .orElseThrow();
-        LocalDateTime matchStart = LocalDateTime.of(firstTableSlot.getBookingDate(), firstTableSlot.getStartTime());
+        PingpongTableSlot firstSlot = tableSlots.stream()
+                .min(Comparator.comparingInt(PingpongTableSlot::getSlotIndex)).orElseThrow();
+        LocalDateTime matchStart = LocalDateTime.of(firstSlot.getBookingDate(), firstSlot.getStartTime());
         LocalDateTime abortTime = matchStart.minusHours(ABORT_BEFORE_START_HOURS);
         LocalDateTime now = LocalDateTime.now();
         if (!abortTime.isAfter(now)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "距离开球不足2小时，无法发起拼台约球");
         }
-
-        // 升序防死锁批量扣减库存
-        int affectedRows = slotMapper.batchDeductStock(sortedSlotIds);
-        if (affectedRows != sortedSlotIds.size()) {
+        if (slotMapper.batchDeductStock(sortedSlotIds) != sortedSlotIds.size()) {
             throw new BusinessException(ErrorCode.SLOT_STOCK_INSUFFICIENT);
         }
 
-        BigDecimal totalAmount = slots.stream()
-                .map(PingpongTableSlot::getPrice)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalAmount = slots.stream().map(PingpongTableSlot::getPrice).reduce(BigDecimal.ZERO, BigDecimal::add);
         if (sysUserMapper.deductBalance(userId, totalAmount) == 0) {
             throw new BusinessException(ErrorCode.BALANCE_INSUFFICIENT);
         }
 
         long orderId = idGenerator.nextId();
-        BookingOrder order = new BookingOrder();
-        order.setId(orderId);
-        order.setOrderNo("DLM" + orderId);
-        order.setRequestId(requestId);
-        order.setUserId(userId);
-        order.setVenueId(venueId);
-        order.setOrderType(BookingOrder.TYPE_MATCH_PLAY);
-        order.setSlotCount(slots.size());
-        order.setTotalAmount(totalAmount);
-        order.setStatus(BookingOrder.STATUS_MATCHING_PAID);
-        order.setExpireTime(abortTime);
-        order.setVersion(0);
+        BookingOrder order = BookingCoreService.buildOrder(
+                orderId, "DLM" + orderId, requestId, userId, venueId, BookingOrder.TYPE_MATCH_PLAY,
+                slots.size(), totalAmount, BookingOrder.STATUS_MATCHING_PAID, abortTime);
         try {
             orderMapper.insert(order);
         } catch (DuplicateKeyException ex) {
             throw new BusinessException(ErrorCode.DUPLICATE_REQUEST);
         }
-
         for (PingpongTableSlot slot : slots) {
-            BookingOrderItem item = new BookingOrderItem();
-            item.setOrderId(orderId);
-            item.setUserId(userId);
-            item.setSlotId(slot.getId());
-            item.setTableId(slot.getTableId());
-            item.setBookingDate(slot.getBookingDate());
-            item.setSlotIndex(slot.getSlotIndex());
-            item.setPrice(slot.getPrice());
-            item.setItemStatus(BookingOrderItem.ITEM_LOCKED);
-            item.setRobotLimitSlotId(null);
-            orderItemMapper.insert(item);
+            orderItemMapper.insert(BookingCoreService.buildOrderItem(orderId, userId, slot, slot.getPrice(), null));
         }
 
         boolean sendNow = !abortTime.isAfter(now.plusHours(DIRECT_DISPATCH_HOURS));
@@ -180,8 +141,8 @@ public class MatchPlayService {
         room.setId(roomId);
         room.setHostOrderId(orderId);
         room.setVenueId(venueId);
-        room.setTableId(firstTableSlot.getTableId());
-        room.setBookingDate(firstTableSlot.getBookingDate());
+        room.setTableId(firstSlot.getTableId());
+        room.setBookingDate(firstSlot.getBookingDate());
         room.setStartTime(matchStart);
         room.setMinEloScore(minEloScore);
         room.setMaxEloScore(maxEloScore);
@@ -192,12 +153,7 @@ public class MatchPlayService {
         room.setVersion(0);
         roomMapper.insert(room);
 
-        MatchPlayParticipant hostParticipant = new MatchPlayParticipant();
-        hostParticipant.setRoomId(roomId);
-        hostParticipant.setUserId(userId);
-        hostParticipant.setRole(MatchPlayParticipant.ROLE_HOST);
-        hostParticipant.setDepositAmount(totalAmount);
-        hostParticipant.setStatus(MatchPlayParticipant.STATUS_JOINED);
+        MatchPlayParticipant hostParticipant = newParticipant(roomId, userId, MatchPlayParticipant.ROLE_HOST, totalAmount);
         participantMapper.insert(hostParticipant);
 
         long deliverAt = abortTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
@@ -208,8 +164,7 @@ public class MatchPlayService {
                 try {
                     mqProducerService.sendMatchAbortDelay(new MatchAbortMessage(roomId, 0), deliverAt);
                 } catch (Exception ex) {
-                    log.error("Failed to send MATCH_ABORT delay message for roomId={}, resetting abortMsgSent",
-                            roomId, ex);
+                    log.error("Failed to send MATCH_ABORT delay message for roomId={}, resetting abortMsgSent", roomId, ex);
                     roomMapper.resetAbortMsgSent(roomId);
                 }
             }
@@ -217,15 +172,9 @@ public class MatchPlayService {
         return new MatchRoomDetailVO(room, List.of(hostParticipant));
     }
 
-    /**
-     * 球友加入积分约球局：校验积分区间与截止时间、防重复报名、条件更新人数并在满员时成局。
-     */
     @Transactional(rollbackFor = Exception.class)
     public MatchRoomDetailVO joinMatchRoom(Long userId, Long roomId) {
-        SysUser joiner = sysUserMapper.selectById(userId);
-        if (joiner == null) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        }
+        SysUser joiner = requireUser(userId);
         MatchPlayRoom room = roomMapper.selectById(roomId);
         if (room == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "约球局不存在");
@@ -241,20 +190,12 @@ public class MatchPlayService {
             throw new BusinessException(ErrorCode.ELO_SCORE_NOT_MATCH);
         }
 
-        MatchPlayParticipant participant = new MatchPlayParticipant();
-        participant.setRoomId(roomId);
-        participant.setUserId(userId);
-        participant.setRole(MatchPlayParticipant.ROLE_JOINER);
-        participant.setDepositAmount(BigDecimal.ZERO);
-        participant.setStatus(MatchPlayParticipant.STATUS_JOINED);
         try {
-            participantMapper.insert(participant);
+            participantMapper.insert(newParticipant(roomId, userId, MatchPlayParticipant.ROLE_JOINER, BigDecimal.ZERO));
         } catch (DuplicateKeyException ex) {
             throw new BusinessException(ErrorCode.DUPLICATE_REQUEST, "您已加入该约球局");
         }
-
-        int updated = roomMapper.incrementPlayerConditionally(roomId);
-        if (updated == 0) {
+        if (roomMapper.incrementPlayerConditionally(roomId) == 0) {
             throw new BusinessException(ErrorCode.CONCURRENT_CONFLICT, "约球局名额已被抢满或已关闭");
         }
 
@@ -263,30 +204,17 @@ public class MatchPlayService {
             orderMapper.updateStatus(
                     room.getHostOrderId(), BookingOrder.STATUS_MATCHING_PAID, BookingOrder.STATUS_BOOKED);
         }
-
-        List<MatchPlayParticipant> participants = participantMapper.selectList(
-                new LambdaQueryWrapper<MatchPlayParticipant>().eq(MatchPlayParticipant::getRoomId, roomId));
-        return new MatchRoomDetailVO(latestRoom, participants);
+        return new MatchRoomDetailVO(latestRoom, listParticipants(roomId));
     }
 
-    /**
-     * 开赛前 2 小时流局消费者调用：未满员则流局、全额退还发起人预付款并发送 SLOT_RELEASED 事件。
-     */
     @Transactional(rollbackFor = Exception.class)
     public boolean abortUnfilledRoom(Long roomId, Integer version) {
-        String bizKey = roomId + "_" + version;
-        boolean claimed = mqConsumeService.tryClaim(
-                MqConstants.GROUP_MATCH_ABORT,
-                bizKey,
-                MqConstants.DONGLIN_DELAY_TOPIC,
-                MqConsumeRecord.STATUS_SUCCESS);
-        if (!claimed) {
+        if (!mqConsumeService.tryClaim(
+                MqConstants.GROUP_MATCH_ABORT, roomId + "_" + version,
+                MqConstants.DONGLIN_DELAY_TOPIC, MqConsumeRecord.STATUS_SUCCESS)) {
             return false;
         }
-
-        int updated = roomMapper.markUnfilledCancelled(roomId);
-        if (updated == 0) {
-            // 已成局(FORMED)或已取消，直接忽略
+        if (roomMapper.markUnfilledCancelled(roomId) == 0) {
             return false;
         }
 
@@ -313,14 +241,8 @@ public class MatchPlayService {
                             .eq(BookingOrderItem::getItemStatus, BookingOrderItem.ITEM_LOCKED)
                             .orderByAsc(BookingOrderItem::getSlotId));
             orderItemMapper.releaseItemsByOrderId(order.getId());
-
-            mqProducerService.runAfterCommit(() -> {
-                for (BookingOrderItem item : items) {
-                    String eventId = order.getOrderNo() + "_" + item.getSlotId() + "_" + SlotReleaseReason.MATCH_ABORT;
-                    mqProducerService.sendSlotReleasedOrderly(new SlotReleasedMessage(
-                            eventId, order.getVenueId(), item.getSlotId(), order.getId(), SlotReleaseReason.MATCH_ABORT));
-                }
-            });
+            mqProducerService.runAfterCommit(() ->
+                    BookingCoreService.publishSlotReleasedEvents(mqProducerService, order, items, SlotReleaseReason.MATCH_ABORT));
         }
         log.info("Aborted unfilled match room: roomId={}, refundedUsers={}", roomId, joinedList.size());
         return true;
@@ -337,8 +259,7 @@ public class MatchPlayService {
             wrapper.eq(MatchPlayRoom::getBookingDate, date);
         }
         if (eloScore != null) {
-            wrapper.le(MatchPlayRoom::getMinEloScore, eloScore)
-                    .ge(MatchPlayRoom::getMaxEloScore, eloScore);
+            wrapper.le(MatchPlayRoom::getMinEloScore, eloScore).ge(MatchPlayRoom::getMaxEloScore, eloScore);
         }
         return roomMapper.selectList(wrapper);
     }
@@ -348,9 +269,30 @@ public class MatchPlayService {
         if (room == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "约球局不存在");
         }
-        List<MatchPlayParticipant> participants = participantMapper.selectList(
+        return new MatchRoomDetailVO(room, listParticipants(roomId));
+    }
+
+    private SysUser requireUser(Long userId) {
+        SysUser user = sysUserMapper.selectById(userId);
+        if (user == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        return user;
+    }
+
+    private List<MatchPlayParticipant> listParticipants(Long roomId) {
+        return participantMapper.selectList(
                 new LambdaQueryWrapper<MatchPlayParticipant>().eq(MatchPlayParticipant::getRoomId, roomId));
-        return new MatchRoomDetailVO(room, participants);
+    }
+
+    private static MatchPlayParticipant newParticipant(Long roomId, Long userId, String role, BigDecimal deposit) {
+        MatchPlayParticipant p = new MatchPlayParticipant();
+        p.setRoomId(roomId);
+        p.setUserId(userId);
+        p.setRole(role);
+        p.setDepositAmount(deposit);
+        p.setStatus(MatchPlayParticipant.STATUS_JOINED);
+        return p;
     }
 
     public record MatchRoomDetailVO(MatchPlayRoom room, List<MatchPlayParticipant> participants) {

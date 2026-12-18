@@ -7,20 +7,12 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
-import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.util.StringUtils;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 /**
  * 用户认证、注册与个人资料接口。
- *
- * @author donglin
  */
 @Tag(name = "认证与个人账户")
 @RestController
@@ -36,87 +28,64 @@ public class AuthController {
     @Operation(summary = "球友或管理员登录获取 Bearer Token")
     @PostMapping("/login")
     public ApiResponse<AuthService.LoginResponse> login(@Valid @RequestBody LoginRequest req) {
-        return ApiResponse.ok(authService.login(req.getUsername(), req.getPassword()));
+        return ApiResponse.ok(authService.login(req.username(), req.password()));
     }
 
     @Operation(summary = "注册新球友账号并自动登录")
     @RateLimit(scope = "register", windowSeconds = 60, maxRequests = 10, dimension = RateLimit.LimitDimension.IP)
     @PostMapping("/register")
     public ApiResponse<AuthService.LoginResponse> register(@Valid @RequestBody RegisterRequest req) {
-        return ApiResponse.ok(authService.register(
-                req.getUsername(), req.getPhone(), req.getPassword(), req.getNickname()));
+        return ApiResponse.ok(authService.register(req.username(), req.phone(), req.password(), req.nickname()));
     }
 
     @Operation(summary = "获取当前登录球友个人档案")
     @GetMapping("/me")
     public ApiResponse<UserProfileVO> me() {
-        LoginUser current = UserContext.requireUser();
-        return ApiResponse.ok(authService.currentUserDetail(current.getUserId()));
+        return ApiResponse.ok(authService.currentUserDetail(UserContext.requireUser().getUserId()));
     }
 
     @Operation(summary = "修改个人资料（昵称与手机号）")
     @PutMapping("/profile")
     public ApiResponse<UserProfileVO> updateProfile(@Valid @RequestBody UpdateProfileRequest req) {
-        LoginUser current = UserContext.requireUser();
-        return ApiResponse.ok(authService.updateProfile(current.getUserId(), req.getNickname(), req.getPhone()));
+        return ApiResponse.ok(authService.updateProfile(
+                UserContext.requireUser().getUserId(), req.nickname(), req.phone()));
     }
 
     @Operation(summary = "修改登录密码")
     @PostMapping("/password")
     public ApiResponse<Void> changePassword(@Valid @RequestBody ChangePasswordRequest req) {
-        LoginUser current = UserContext.requireUser();
-        authService.changePassword(current.getUserId(), req.getOldPassword(), req.getNewPassword());
+        authService.changePassword(UserContext.requireUser().getUserId(), req.oldPassword(), req.newPassword());
         return ApiResponse.ok();
     }
 
     @Operation(summary = "退出登录")
     @PostMapping("/logout")
     public ApiResponse<Void> logout(HttpServletRequest request) {
-        String token = extractBearerToken(request);
-        authService.logout(token);
+        authService.logout(extractBearerToken(request));
         return ApiResponse.ok();
     }
 
     public static String extractBearerToken(HttpServletRequest request) {
         String header = request.getHeader(AUTH_HEADER);
-        if (StringUtils.hasText(header) && header.startsWith(BEARER_PREFIX)) {
-            return header.substring(BEARER_PREFIX.length()).trim();
-        }
-        return null;
+        return (StringUtils.hasText(header) && header.startsWith(BEARER_PREFIX))
+                ? header.substring(BEARER_PREFIX.length()).trim() : null;
     }
 
-    @Data
-    public static class LoginRequest {
-        @NotBlank(message = "用户名不能为空")
-        private String username;
-        @NotBlank(message = "密码不能为空")
-        private String password;
-    }
+    public record LoginRequest(
+            @NotBlank(message = "用户名不能为空") String username,
+            @NotBlank(message = "密码不能为空") String password) {}
 
-    @Data
-    public static class RegisterRequest {
-        @NotBlank(message = "用户名不能为空")
-        private String username;
-        @NotBlank(message = "手机号不能为空")
-        private String phone;
-        @NotBlank(message = "密码不能为空")
-        private String password;
-        private String nickname;
-    }
+    public record RegisterRequest(
+            @NotBlank(message = "用户名不能为空") String username,
+            @NotBlank(message = "手机号不能为空") String phone,
+            @NotBlank(message = "密码不能为空") String password,
+            String nickname) {}
 
-    @Data
-    public static class UpdateProfileRequest {
-        @NotBlank(message = "昵称不能为空")
-        private String nickname;
-        @NotBlank(message = "手机号不能为空")
-        private String phone;
-    }
+    public record UpdateProfileRequest(
+            @NotBlank(message = "昵称不能为空") String nickname,
+            @NotBlank(message = "手机号不能为空") String phone) {}
 
-    @Data
-    public static class ChangePasswordRequest {
-        @NotBlank(message = "原密码不能为空")
-        private String oldPassword;
-        @NotBlank(message = "新密码不能为空")
-        private String newPassword;
-    }
+    public record ChangePasswordRequest(
+            @NotBlank(message = "原密码不能为空") String oldPassword,
+            @NotBlank(message = "新密码不能为空") String newPassword) {}
 }

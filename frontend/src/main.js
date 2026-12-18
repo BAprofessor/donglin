@@ -1,150 +1,34 @@
 import { createApp } from 'vue'
 import {
-  ElAlert,
-  ElAvatar,
-  ElBadge,
-  ElButton,
-  ElCard,
-  ElCheckbox,
-  ElConfigProvider,
-  ElDatePicker,
-  ElDialog,
-  ElDivider,
-  ElDrawer,
-  ElDropdown,
-  ElDropdownItem,
-  ElDropdownMenu,
-  ElEmpty,
-  ElForm,
-  ElFormItem,
-  ElIcon,
-  ElInput,
-  ElInputNumber,
-  ElLoading,
-  ElOption,
-  ElPopconfirm,
-  ElProgress,
-  ElRadio,
-  ElRadioButton,
-  ElRadioGroup,
-  ElSegmented,
-  ElSelect,
-  ElSwitch,
-  ElTabPane,
-  ElTable,
-  ElTableColumn,
-  ElTabs,
-  ElTag,
-  ElTooltip
+  ElAlert, ElAvatar, ElButton, ElCheckbox, ElConfigProvider, ElDatePicker, ElDialog,
+  ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElEmpty, ElForm, ElFormItem,
+  ElIcon, ElInput, ElInputNumber, ElLoading, ElOption, ElProgress, ElRadio,
+  ElRadioButton, ElRadioGroup, ElSegmented, ElSelect, ElSwitch, ElTabPane, ElTable,
+  ElTableColumn, ElTabs, ElTag
 } from 'element-plus'
 import 'element-plus/dist/index.css'
 import {
-  ArrowDown,
-  Calendar,
-  Check,
-  Clock,
-  Close,
-  DataBoard,
-  Edit,
-  Grid,
-  Key,
-  Location,
-  Lock,
-  Monitor,
-  Odometer,
-  Phone,
-  Plus,
-  Refresh,
-  Search,
-  Setting,
-  Star,
-  SwitchButton,
-  Tickets,
-  TrendCharts,
-  Trophy,
-  User,
-  UserFilled,
-  View,
-  Warning
+  ArrowDown, Calendar, Clock, Close, DataBoard, Edit, Grid, Key, Lock, Monitor,
+  Phone, Plus, Refresh, Search, Star, SwitchButton, Tickets, Trophy, User,
+  UserFilled, View, Warning
 } from '@element-plus/icons-vue'
 import './styles/theme.css'
 import App from './App.vue'
 
 const app = createApp(App)
 
-const components = [
-  ElAlert,
-  ElAvatar,
-  ElBadge,
-  ElButton,
-  ElCard,
-  ElCheckbox,
-  ElConfigProvider,
-  ElDatePicker,
-  ElDialog,
-  ElDivider,
-  ElDrawer,
-  ElDropdown,
-  ElDropdownItem,
-  ElDropdownMenu,
-  ElEmpty,
-  ElForm,
-  ElFormItem,
-  ElIcon,
-  ElInput,
-  ElInputNumber,
-  ElLoading,
-  ElOption,
-  ElPopconfirm,
-  ElProgress,
-  ElRadio,
-  ElRadioButton,
-  ElRadioGroup,
-  ElSegmented,
-  ElSelect,
-  ElSwitch,
-  ElTabPane,
-  ElTable,
-  ElTableColumn,
-  ElTabs,
-  ElTag,
-  ElTooltip
-]
-for (const comp of components) {
-  app.use(comp)
-}
+;[
+  ElAlert, ElAvatar, ElButton, ElCheckbox, ElConfigProvider, ElDatePicker, ElDialog,
+  ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElEmpty, ElForm, ElFormItem,
+  ElIcon, ElInput, ElInputNumber, ElLoading, ElOption, ElProgress, ElRadio,
+  ElRadioButton, ElRadioGroup, ElSegmented, ElSelect, ElSwitch, ElTabPane, ElTable,
+  ElTableColumn, ElTabs, ElTag
+].forEach((c) => app.use(c))
 
-const usedIcons = {
-  ArrowDown,
-  Calendar,
-  Check,
-  Clock,
-  Close,
-  DataBoard,
-  Edit,
-  Grid,
-  Key,
-  Location,
-  Lock,
-  Monitor,
-  Odometer,
-  Phone,
-  Plus,
-  Refresh,
-  Search,
-  Setting,
-  Star,
-  SwitchButton,
-  Tickets,
-  TrendCharts,
-  Trophy,
-  User,
-  UserFilled,
-  View,
-  Warning
-}
-for (const [key, component] of Object.entries(usedIcons)) {
-  app.component(key, component)
-}
+Object.entries({
+  ArrowDown, Calendar, Clock, Close, DataBoard, Edit, Grid, Key, Lock, Monitor,
+  Phone, Plus, Refresh, Search, Star, SwitchButton, Tickets, Trophy, User,
+  UserFilled, View, Warning
+}).forEach(([name, icon]) => app.component(name, icon))
 
 app.mount('#app')

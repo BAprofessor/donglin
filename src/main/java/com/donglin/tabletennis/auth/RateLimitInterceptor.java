@@ -16,26 +16,18 @@ import java.util.List;
 
 /**
  * 基于 Redis Lua 原子计数器的限流拦截器。
- *
- * @author donglin
  */
 @Component
 @RequiredArgsConstructor
 public class RateLimitInterceptor implements HandlerInterceptor {
 
-    private static final DefaultRedisScript<Long> RATE_LIMIT_SCRIPT;
-
-    static {
-        RATE_LIMIT_SCRIPT = new DefaultRedisScript<>();
-        RATE_LIMIT_SCRIPT.setResultType(Long.class);
-        RATE_LIMIT_SCRIPT.setScriptText("""
-                local current = redis.call('INCR', KEYS[1])
-                if current == 1 then
-                    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
-                end
-                return current
-                """);
-    }
+    private static final DefaultRedisScript<Long> RATE_LIMIT_SCRIPT = new DefaultRedisScript<>("""
+            local current = redis.call('INCR', KEYS[1])
+            if current == 1 then
+                redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+            end
+            return current
+            """, Long.class);
 
     private final StringRedisTemplate stringRedisTemplate;
 
@@ -48,12 +40,8 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         if (rateLimit == null) {
             return true;
         }
-        String identity = resolveIdentity(request, rateLimit.dimension());
-        String key = RedisKeyConstants.rateLimitKey(rateLimit.scope(), identity);
-        Long count = stringRedisTemplate.execute(
-                RATE_LIMIT_SCRIPT,
-                List.of(key),
-                String.valueOf(rateLimit.windowSeconds()));
+        String key = RedisKeyConstants.rateLimitKey(rateLimit.scope(), resolveIdentity(request, rateLimit.dimension()));
+        Long count = stringRedisTemplate.execute(RATE_LIMIT_SCRIPT, List.of(key), String.valueOf(rateLimit.windowSeconds()));
         if (count != null && count > rateLimit.maxRequests()) {
             throw new BusinessException(ErrorCode.RATE_LIMITED);
         }
@@ -68,9 +56,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
             }
         }
         String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return "ip:" + forwarded.split(",")[0].trim();
-        }
-        return "ip:" + request.getRemoteAddr();
+        return (forwarded != null && !forwarded.isBlank())
+                ? "ip:" + forwarded.split(",")[0].trim() : "ip:" + request.getRemoteAddr();
     }
 }

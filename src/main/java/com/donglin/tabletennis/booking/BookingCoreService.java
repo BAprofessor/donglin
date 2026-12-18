@@ -33,13 +33,12 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
 /**
- * 预订核心事务服务：承担同步/异步落单（升序防死锁批量扣减）、支付、退订、超时关单及候补转正成单。
- *
- * @author donglin
+ * 预订核心事务服务：同步/异步升序防死锁落单、支付、退订、超时关单及候补转正成单。
  */
 @Slf4j
 @Service
@@ -61,41 +60,28 @@ public class BookingCoreService {
     private final MqConsumeService mqConsumeService;
     private final MqProducerService mqProducerService;
 
-    /**
-     * 同步整租连场落单：严格按 slotId 升序批量条件更新，消除并发死锁并校验 affectedRows == size。
-     */
     @Transactional(rollbackFor = Exception.class)
     public BookingOrder createFullRentOrderInTx(String requestId, Long userId, Long venueId, List<Long> rawSlotIds) {
-        List<Long> sortedSlotIds = normalizeAndSortSlotIds(rawSlotIds);
-        return doCreateFullRentOrder(requestId, userId, venueId, sortedSlotIds, true);
+        return doCreateFullRentOrder(requestId, userId, venueId, normalizeAndSortSlotIds(rawSlotIds), true);
     }
 
-    /**
-     * 黄金放号异步消费落单：本地幂等表抢占 + 升序防死锁扣减 MySQL 库存 + 清理预扣流水。
-     */
     @Transactional(rollbackFor = Exception.class)
     public BookingOrder consumeHotBookingInTx(HotBookingMessage msg) {
         boolean claimed = mqConsumeService.tryClaim(
-                MqConstants.GROUP_BOOKING,
-                msg.getRequestId(),
-                MqConstants.DONGLIN_BOOKING_TOPIC,
-                MqConsumeRecord.STATUS_SUCCESS);
+                MqConstants.GROUP_BOOKING, msg.getRequestId(),
+                MqConstants.DONGLIN_BOOKING_TOPIC, MqConsumeRecord.STATUS_SUCCESS);
         if (!claimed) {
-            log.info("Skip hot booking message already consumed or aborted by reconcile: requestId={}",
-                    msg.getRequestId());
+            log.info("Skip hot booking message already consumed or aborted by reconcile: requestId={}", msg.getRequestId());
             return null;
         }
-
-        List<Long> sortedSlotIds = normalizeAndSortSlotIds(msg.getSortedSlotIds());
-        BookingOrder order = doCreateFullRentOrder(msg.getRequestId(), msg.getUserId(), msg.getVenueId(), sortedSlotIds, false);
+        BookingOrder order = doCreateFullRentOrder(
+                msg.getRequestId(), msg.getUserId(), msg.getVenueId(),
+                normalizeAndSortSlotIds(msg.getSortedSlotIds()), false);
         mqProducerService.runAfterCommit(() ->
                 stockLuaService.markRequestSuccess(msg.getVenueId(), msg.getRequestId(), order.getId()));
         return order;
     }
 
-    /**
-     * 支付订单（扣减用户模拟余额，PENDING_PAYMENT -> BOOKED）。
-     */
     @Transactional(rollbackFor = Exception.class)
     public BookingOrder payOrder(Long orderId, Long userId) {
         BookingOrder order = orderMapper.selectById(orderId);
@@ -108,27 +94,29 @@ public class BookingCoreService {
         if (order.getExpireTime().isBefore(LocalDateTime.now())) {
             throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "订单已超过支付截止时间");
         }
-
-        int balanceRows = sysUserMapper.deductBalance(userId, order.getTotalAmount());
-        if (balanceRows == 0) {
+        if (sysUserMapper.deductBalance(userId, order.getTotalAmount()) == 0) {
             throw new BusinessException(ErrorCode.BALANCE_INSUFFICIENT);
         }
-
-        int updated = orderMapper.updateStatusWithVersion(
-                orderId, BookingOrder.STATUS_PENDING_PAYMENT, BookingOrder.STATUS_BOOKED, order.getVersion());
-        if (updated == 0) {
+        if (orderMapper.updateStatusWithVersion(
+                orderId, BookingOrder.STATUS_PENDING_PAYMENT, BookingOrder.STATUS_BOOKED, order.getVersion()) == 0) {
             throw new BusinessException(ErrorCode.CONCURRENT_CONFLICT, "订单状态已变更，请刷新后重试");
         }
         return orderMapper.selectById(orderId);
     }
 
-    /**
-     * 用户主动退订：退还发起人全额（若已支付）并释放约球室与订单，发送 SLOT_RELEASED 顺序消息给候补队列。
-     */
     @Transactional(rollbackFor = Exception.class)
     public BookingOrder cancelOrder(Long orderId, Long userId) {
+        return doCancelOrder(orderId, userId, true);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public BookingOrder cancelOrderByAdmin(Long orderId) {
+        return doCancelOrder(orderId, null, false);
+    }
+
+    private BookingOrder doCancelOrder(Long orderId, Long expectedUserId, boolean checkStarted) {
         BookingOrder order = orderMapper.selectById(orderId);
-        if (order == null || !Objects.equals(order.getUserId(), userId)) {
+        if (order == null || (expectedUserId != null && !Objects.equals(order.getUserId(), expectedUserId))) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "订单不存在");
         }
         String fromStatus = order.getStatus();
@@ -138,75 +126,25 @@ public class BookingCoreService {
             throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "当前订单状态不允许取消: " + fromStatus);
         }
 
-        List<BookingOrderItem> items = orderItemMapper.selectList(
-                new LambdaQueryWrapper<BookingOrderItem>()
-                        .eq(BookingOrderItem::getOrderId, orderId)
-                        .eq(BookingOrderItem::getItemStatus, BookingOrderItem.ITEM_LOCKED)
-                        .orderByAsc(BookingOrderItem::getSlotId));
-        if (!items.isEmpty()) {
+        List<BookingOrderItem> items = listLockedItems(orderId);
+        if (checkStarted && !items.isEmpty()) {
             List<Long> slotIds = items.stream().map(BookingOrderItem::getSlotId).distinct().sorted().toList();
-            List<PingpongTableSlot> slots = slotMapper.selectOrderedByIds(slotIds);
             LocalDateTime now = LocalDateTime.now();
-            LocalDateTime earliestStart = slots.stream()
+            LocalDateTime earliestStart = slotMapper.selectOrderedByIds(slotIds).stream()
                     .map(s -> LocalDateTime.of(s.getBookingDate(), s.getStartTime()))
-                    .min(LocalDateTime::compareTo)
-                    .orElse(null);
+                    .min(LocalDateTime::compareTo).orElse(null);
             if (earliestStart != null && !earliestStart.isAfter(now)) {
                 throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "场次已开始或已结束，无法退订");
             }
         }
 
-        int updated = orderMapper.updateStatusWithVersion(
-                orderId, fromStatus, BookingOrder.STATUS_USER_CANCELLED, order.getVersion());
-        if (updated == 0) {
+        if (orderMapper.updateStatusWithVersion(
+                orderId, fromStatus, BookingOrder.STATUS_USER_CANCELLED, order.getVersion()) == 0) {
             throw new BusinessException(ErrorCode.CONCURRENT_CONFLICT, "订单状态发生并发变更");
         }
-
-        if (BookingOrder.STATUS_BOOKED.equals(fromStatus)
-                || BookingOrder.STATUS_MATCHING_PAID.equals(fromStatus)) {
-            sysUserMapper.refundBalance(userId, order.getTotalAmount());
-        }
-
-        if (BookingOrder.TYPE_MATCH_PLAY.equals(order.getOrderType())) {
-            matchPlayRoomMapper.markUserCancelledByHostOrderId(orderId);
-            MatchPlayRoom room = matchPlayRoomMapper.selectOne(
-                    new LambdaQueryWrapper<MatchPlayRoom>().eq(MatchPlayRoom::getHostOrderId, orderId));
-            if (room != null) {
-                matchPlayParticipantMapper.markAllRefunded(room.getId());
-            }
-        }
-
-        releaseItemsAndPublishEvents(order, items, SlotReleaseReason.USER_CANCELLED);
-        return orderMapper.selectById(orderId);
-    }
-
-    /**
-     * 管理员代客强制退订：支持取消任意未完成订单、全额退款（若已支付）并释放约球室与时段。
-     */
-    @Transactional(rollbackFor = Exception.class)
-    public BookingOrder cancelOrderByAdmin(Long orderId) {
-        BookingOrder order = orderMapper.selectById(orderId);
-        if (order == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "订单不存在");
-        }
-        String fromStatus = order.getStatus();
-        if (!BookingOrder.STATUS_PENDING_PAYMENT.equals(fromStatus)
-                && !BookingOrder.STATUS_MATCHING_PAID.equals(fromStatus)
-                && !BookingOrder.STATUS_BOOKED.equals(fromStatus)) {
-            throw new BusinessException(ErrorCode.ORDER_STATE_INVALID, "当前订单状态不允许取消: " + fromStatus);
-        }
-
-        int updated = orderMapper.updateStatusWithVersion(
-                orderId, fromStatus, BookingOrder.STATUS_USER_CANCELLED, order.getVersion());
-        if (updated == 0) {
-            throw new BusinessException(ErrorCode.CONCURRENT_CONFLICT, "订单状态发生并发变更");
-        }
-
-        if (BookingOrder.STATUS_BOOKED.equals(fromStatus)
-                || BookingOrder.STATUS_MATCHING_PAID.equals(fromStatus)) {
+        if (BookingOrder.STATUS_BOOKED.equals(fromStatus) || BookingOrder.STATUS_MATCHING_PAID.equals(fromStatus)) {
             sysUserMapper.refundBalance(order.getUserId(), order.getTotalAmount());
         }
-
         if (BookingOrder.TYPE_MATCH_PLAY.equals(order.getOrderType())) {
             matchPlayRoomMapper.markUserCancelledByHostOrderId(orderId);
             MatchPlayRoom room = matchPlayRoomMapper.selectOne(
@@ -215,78 +153,40 @@ public class BookingCoreService {
                 matchPlayParticipantMapper.markAllRefunded(room.getId());
             }
         }
-
-        List<BookingOrderItem> items = orderItemMapper.selectList(
-                new LambdaQueryWrapper<BookingOrderItem>()
-                        .eq(BookingOrderItem::getOrderId, orderId)
-                        .eq(BookingOrderItem::getItemStatus, BookingOrderItem.ITEM_LOCKED)
-                        .orderByAsc(BookingOrderItem::getSlotId));
         releaseItemsAndPublishEvents(order, items, SlotReleaseReason.USER_CANCELLED);
         return orderMapper.selectById(orderId);
     }
 
-    /**
-     * 15 分钟延迟关单：PENDING_PAYMENT -> TIMEOUT_CLOSED，并触发 SLOT_RELEASED 顺序消息。
-     */
     @Transactional(rollbackFor = Exception.class)
     public boolean closeTimeoutOrder(Long orderId, Integer version) {
-        String bizKey = orderId + "_" + version;
-        boolean claimed = mqConsumeService.tryClaim(
-                MqConstants.GROUP_ORDER_TIMEOUT,
-                bizKey,
-                MqConstants.DONGLIN_DELAY_TOPIC,
-                MqConsumeRecord.STATUS_SUCCESS);
-        if (!claimed) {
+        if (!mqConsumeService.tryClaim(
+                MqConstants.GROUP_ORDER_TIMEOUT, orderId + "_" + version,
+                MqConstants.DONGLIN_DELAY_TOPIC, MqConsumeRecord.STATUS_SUCCESS)) {
             return false;
         }
-
         BookingOrder order = orderMapper.selectById(orderId);
         if (order == null || !BookingOrder.STATUS_PENDING_PAYMENT.equals(order.getStatus())) {
             return false;
         }
-        int updated = orderMapper.updateStatusWithVersion(
-                orderId, BookingOrder.STATUS_PENDING_PAYMENT, BookingOrder.STATUS_TIMEOUT_CLOSED, order.getVersion());
-        if (updated == 0) {
+        if (orderMapper.updateStatusWithVersion(
+                orderId, BookingOrder.STATUS_PENDING_PAYMENT, BookingOrder.STATUS_TIMEOUT_CLOSED, order.getVersion()) == 0) {
             return false;
         }
-
-        releaseItemsAndPublishEvents(order, SlotReleaseReason.TIMEOUT_CLOSED);
+        releaseItemsAndPublishEvents(order, listLockedItems(orderId), SlotReleaseReason.TIMEOUT_CLOSED);
         log.info("Timeout closed booking order: orderId={}, orderNo={}", order.getId(), order.getOrderNo());
         return true;
     }
 
-    /**
-     * 候补转正过户成单（槽位保持锁定状态直接过户给候补用户，无公海抢票空窗）。
-     */
     @Transactional(rollbackFor = Exception.class)
     public BookingOrder createWaitlistFulfilledOrderInTx(
             Long waitlistId, Long userId, PingpongTableSlot slot, BigDecimal amount) {
-        BookingOrder order = new BookingOrder();
         long orderId = idGenerator.nextId();
-        order.setId(orderId);
-        order.setOrderNo("DLW" + orderId);
-        order.setRequestId("WL_" + waitlistId);
-        order.setUserId(userId);
-        order.setVenueId(slot.getVenueId());
-        order.setOrderType(BookingOrder.TYPE_WAITLIST_TURN);
-        order.setSlotCount(1);
-        order.setTotalAmount(amount);
-        order.setStatus(BookingOrder.STATUS_BOOKED);
-        order.setExpireTime(LocalDateTime.of(slot.getBookingDate(), slot.getStartTime()));
-        order.setVersion(0);
+        BookingOrder order = buildOrder(
+                orderId, "DLW" + orderId, "WL_" + waitlistId, userId, slot.getVenueId(),
+                BookingOrder.TYPE_WAITLIST_TURN, 1, amount, BookingOrder.STATUS_BOOKED,
+                LocalDateTime.of(slot.getBookingDate(), slot.getStartTime()));
         orderMapper.insert(order);
-
-        BookingOrderItem item = new BookingOrderItem();
-        item.setOrderId(orderId);
-        item.setUserId(userId);
-        item.setSlotId(slot.getId());
-        item.setTableId(slot.getTableId());
-        item.setBookingDate(slot.getBookingDate());
-        item.setSlotIndex(slot.getSlotIndex());
-        item.setPrice(amount);
-        item.setItemStatus(BookingOrderItem.ITEM_LOCKED);
-        item.setRobotLimitSlotId(null);
-        orderItemMapper.insert(item);
+        orderItemMapper.insert(buildOrderItem(orderId, userId, slot, amount, null));
         return order;
     }
 
@@ -305,54 +205,28 @@ public class BookingCoreService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "不允许预订已开始的时段");
             }
         }
-
-        // 升序批量条件更新：affectedRows 必须严格等于 slotIds.size()，否则整个事务回滚
-        int affectedRows = slotMapper.batchDeductStock(sortedSlotIds);
-        if (affectedRows != sortedSlotIds.size()) {
+        if (slotMapper.batchDeductStock(sortedSlotIds) != sortedSlotIds.size()) {
             throw new BusinessException(ErrorCode.SLOT_STOCK_INSUFFICIENT);
         }
 
-        BigDecimal totalAmount = slots.stream()
-                .map(PingpongTableSlot::getPrice)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
+        BigDecimal totalAmount = slots.stream().map(PingpongTableSlot::getPrice).reduce(BigDecimal.ZERO, BigDecimal::add);
         long orderId = idGenerator.nextId();
-        LocalDateTime expireTime = LocalDateTime.now().plusMinutes(PAYMENT_TIMEOUT_MINUTES);
-
-        BookingOrder order = new BookingOrder();
-        order.setId(orderId);
-        order.setOrderNo("DL" + orderId);
-        order.setRequestId(requestId);
-        order.setUserId(userId);
-        order.setVenueId(venueId);
-        order.setOrderType(BookingOrder.TYPE_FULL_RENT);
-        order.setSlotCount(slots.size());
-        order.setTotalAmount(totalAmount);
-        order.setStatus(BookingOrder.STATUS_PENDING_PAYMENT);
-        order.setExpireTime(expireTime);
-        order.setVersion(0);
-
+        BookingOrder order = buildOrder(
+                orderId, "DL" + orderId, requestId, userId, venueId, BookingOrder.TYPE_FULL_RENT,
+                slots.size(), totalAmount, BookingOrder.STATUS_PENDING_PAYMENT,
+                LocalDateTime.now().plusMinutes(PAYMENT_TIMEOUT_MINUTES));
         try {
             orderMapper.insert(order);
         } catch (DuplicateKeyException ex) {
             throw new BusinessException(ErrorCode.DUPLICATE_REQUEST, "该请求已生成订单，请勿重复提交");
         }
 
-        List<Long> robotSlotIds = new java.util.ArrayList<>();
+        List<Long> robotSlotIds = new ArrayList<>();
         for (PingpongTableSlot slot : slots) {
             boolean isRobot = PingpongTableSlot.RESOURCE_ROBOT.equals(slot.getResourceType());
-            BookingOrderItem item = new BookingOrderItem();
-            item.setOrderId(orderId);
-            item.setUserId(userId);
-            item.setSlotId(slot.getId());
-            item.setTableId(slot.getTableId());
-            item.setBookingDate(slot.getBookingDate());
-            item.setSlotIndex(slot.getSlotIndex());
-            item.setPrice(slot.getPrice());
-            item.setItemStatus(BookingOrderItem.ITEM_LOCKED);
-            item.setRobotLimitSlotId(isRobot ? slot.getId() : null);
             try {
-                orderItemMapper.insert(item);
+                orderItemMapper.insert(buildOrderItem(
+                        orderId, userId, slot, slot.getPrice(), isRobot ? slot.getId() : null));
             } catch (DuplicateKeyException ex) {
                 throw new BusinessException(ErrorCode.ROBOT_LIMIT_EXCEEDED);
             }
@@ -379,36 +253,66 @@ public class BookingCoreService {
         return order;
     }
 
-    private void releaseItemsAndPublishEvents(BookingOrder order, String reason) {
-        List<BookingOrderItem> items = orderItemMapper.selectList(
-                new LambdaQueryWrapper<BookingOrderItem>()
-                        .eq(BookingOrderItem::getOrderId, order.getId())
-                        .eq(BookingOrderItem::getItemStatus, BookingOrderItem.ITEM_LOCKED)
-                        .orderByAsc(BookingOrderItem::getSlotId));
-        releaseItemsAndPublishEvents(order, items, reason);
+    private List<BookingOrderItem> listLockedItems(Long orderId) {
+        return orderItemMapper.selectList(new LambdaQueryWrapper<BookingOrderItem>()
+                .eq(BookingOrderItem::getOrderId, orderId)
+                .eq(BookingOrderItem::getItemStatus, BookingOrderItem.ITEM_LOCKED)
+                .orderByAsc(BookingOrderItem::getSlotId));
     }
 
-    private void releaseItemsAndPublishEvents(
-            BookingOrder order, List<BookingOrderItem> items, String reason) {
+    private void releaseItemsAndPublishEvents(BookingOrder order, List<BookingOrderItem> items, String reason) {
         List<Long> robotSlotIds = items.stream()
-                .map(BookingOrderItem::getRobotLimitSlotId)
-                .filter(Objects::nonNull)
-                .distinct()
-                .sorted()
-                .toList();
+                .map(BookingOrderItem::getRobotLimitSlotId).filter(Objects::nonNull).distinct().sorted().toList();
         orderItemMapper.releaseItemsByOrderId(order.getId());
-
         mqProducerService.runAfterCommit(() -> {
             if (!robotSlotIds.isEmpty()) {
                 stockLuaService.releaseRobotLimitIfOwned(
                         order.getVenueId(), order.getUserId(), order.getRequestId(), robotSlotIds);
             }
-            for (BookingOrderItem item : items) {
-                String eventId = order.getOrderNo() + "_" + item.getSlotId() + "_" + reason;
-                mqProducerService.sendSlotReleasedOrderly(new SlotReleasedMessage(
-                        eventId, order.getVenueId(), item.getSlotId(), order.getId(), reason));
-            }
+            publishSlotReleasedEvents(mqProducerService, order, items, reason);
         });
+    }
+
+    public static void publishSlotReleasedEvents(
+            MqProducerService mqProducerService, BookingOrder order, List<BookingOrderItem> items, String reason) {
+        for (BookingOrderItem item : items) {
+            String eventId = order.getOrderNo() + "_" + item.getSlotId() + "_" + reason;
+            mqProducerService.sendSlotReleasedOrderly(new SlotReleasedMessage(
+                    eventId, order.getVenueId(), item.getSlotId(), order.getId(), reason));
+        }
+    }
+
+    public static BookingOrder buildOrder(
+            long orderId, String orderNo, String requestId, Long userId, Long venueId,
+            String orderType, int slotCount, BigDecimal totalAmount, String status, LocalDateTime expireTime) {
+        BookingOrder order = new BookingOrder();
+        order.setId(orderId);
+        order.setOrderNo(orderNo);
+        order.setRequestId(requestId);
+        order.setUserId(userId);
+        order.setVenueId(venueId);
+        order.setOrderType(orderType);
+        order.setSlotCount(slotCount);
+        order.setTotalAmount(totalAmount);
+        order.setStatus(status);
+        order.setExpireTime(expireTime);
+        order.setVersion(0);
+        return order;
+    }
+
+    public static BookingOrderItem buildOrderItem(
+            long orderId, Long userId, PingpongTableSlot slot, BigDecimal price, Long robotLimitSlotId) {
+        BookingOrderItem item = new BookingOrderItem();
+        item.setOrderId(orderId);
+        item.setUserId(userId);
+        item.setSlotId(slot.getId());
+        item.setTableId(slot.getTableId());
+        item.setBookingDate(slot.getBookingDate());
+        item.setSlotIndex(slot.getSlotIndex());
+        item.setPrice(price);
+        item.setItemStatus(BookingOrderItem.ITEM_LOCKED);
+        item.setRobotLimitSlotId(robotLimitSlotId);
+        return item;
     }
 
     public static List<Long> normalizeAndSortSlotIds(List<Long> rawSlotIds) {

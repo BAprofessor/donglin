@@ -18,9 +18,7 @@
   --dl-radius: 16px;
 }
 
-* {
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; }
 
 body {
   margin: 0;
@@ -30,18 +28,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-.app-shell {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.page-wrap {
-  max-width: 1380px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 22px 24px 96px;
-}
+.app-shell { min-height: 100vh; display: flex; flex-direction: column; }
+.page-wrap { max-width: 1380px; width: 100%; margin: 0 auto; padding: 22px 24px 96px; }
+.stack-col { display: flex; flex-direction: column; gap: 16px; }
+.flex-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.flex-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.sticky-col { position: sticky; left: 0; z-index: 3; background: #ffffff; }
 
 .surface-card {
   background: var(--dl-card);
@@ -51,57 +43,13 @@ body {
   box-shadow: var(--dl-shadow-sm);
 }
 
-.section-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 16px;
-}
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.section-heading h2, .section-heading h3 { margin: 0; font-size: 18px; font-weight: 700; color: var(--dl-ink); letter-spacing: -0.01em; }
+.section-sub { font-size: 13px; color: var(--dl-muted); margin-top: 3px; }
+.mono-text { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 
-.section-heading h2,
-.section-heading h3 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--dl-ink);
-  letter-spacing: -0.01em;
-}
-
-.section-sub {
-  font-size: 13px;
-  color: var(--dl-muted);
-  margin-top: 3px;
-}
-
-.mono-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-/* 优化 Element Plus 卡片与圆角质感 */
-.el-button {
-  border-radius: 10px;
-  font-weight: 500;
-}
-
-.el-input__wrapper,
-.el-select__wrapper {
-  border-radius: 10px;
-}
-
-.el-dialog {
-  border-radius: 18px !important;
-  overflow: hidden;
-}
-
-.el-dialog__header {
-  padding: 18px 22px 12px !important;
-  border-bottom: 1px solid #f1f5f9;
-  margin-right: 0 !important;
-}
-
-.el-dialog__title {
-  font-weight: 700;
-  color: var(--dl-ink);
-}
+.el-button, .el-input__wrapper, .el-select__wrapper { border-radius: 10px; }
+.el-button { font-weight: 500; }
+.el-dialog { border-radius: 18px !important; overflow: hidden; }
+.el-dialog__header { padding: 18px 22px 12px !important; border-bottom: 1px solid #f1f5f9; margin-right: 0 !important; }
+.el-dialog__title { font-weight: 700; color: var(--dl-ink); }

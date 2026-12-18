@@ -16,43 +16,33 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 过期候补单扫描退款任务（每 60 秒执行）：
- * 防止开赛前 1 小时未收到退订释放事件时，用户冻结金额永久滞留。
- *
- * @author donglin
+ * 过期候补单扫描退款任务（每 60 秒执行）。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class WaitlistExpireTask {
 
-    private static final long FIXED_DELAY_MS = 60_000L;
-    private static final long INITIAL_DELAY_MS = 35_000L;
-    private static final int BATCH_LIMIT = 200;
-
     private final WaitlistOrderMapper waitlistOrderMapper;
     private final SysUserMapper sysUserMapper;
     private final StringRedisTemplate stringRedisTemplate;
     private final TransactionTemplate transactionTemplate;
 
-    @Scheduled(fixedDelay = FIXED_DELAY_MS, initialDelay = INITIAL_DELAY_MS)
+    @Scheduled(fixedDelay = 60_000L, initialDelay = 35_000L)
     public void refundExpiredWaitlists() {
-        List<WaitlistOrder> expiredList = waitlistOrderMapper.selectList(
-                new LambdaQueryWrapper<WaitlistOrder>()
-                        .eq(WaitlistOrder::getStatus, WaitlistOrder.STATUS_WAITING)
-                        .le(WaitlistOrder::getExpireTime, LocalDateTime.now())
-                        .orderByAsc(WaitlistOrder::getExpireTime)
-                        .last("LIMIT " + BATCH_LIMIT));
+        List<WaitlistOrder> expiredList = waitlistOrderMapper.selectList(new LambdaQueryWrapper<WaitlistOrder>()
+                .eq(WaitlistOrder::getStatus, WaitlistOrder.STATUS_WAITING)
+                .le(WaitlistOrder::getExpireTime, LocalDateTime.now())
+                .orderByAsc(WaitlistOrder::getExpireTime)
+                .last("LIMIT 200"));
         if (expiredList.isEmpty()) {
             return;
         }
-
         int refundedCount = 0;
         for (WaitlistOrder wl : expiredList) {
             try {
                 Boolean refunded = transactionTemplate.execute(status -> {
-                    int rows = waitlistOrderMapper.markExpiredIfPast(wl.getId());
-                    if (rows > 0) {
+                    if (waitlistOrderMapper.markExpiredIfPast(wl.getId()) > 0) {
                         sysUserMapper.refundBalance(wl.getUserId(), wl.getFrozenAmount());
                         return Boolean.TRUE;
                     }
@@ -60,8 +50,7 @@ public class WaitlistExpireTask {
                 });
                 if (Boolean.TRUE.equals(refunded)) {
                     stringRedisTemplate.opsForZSet().remove(
-                            RedisKeyConstants.waitlistKey(wl.getSlotId()),
-                            String.valueOf(wl.getId()));
+                            RedisKeyConstants.waitlistKey(wl.getSlotId()), String.valueOf(wl.getId()));
                     refundedCount++;
                 }
             } catch (Exception ex) {

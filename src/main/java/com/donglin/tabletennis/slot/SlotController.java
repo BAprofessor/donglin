@@ -14,11 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.util.StringUtils;
 import org.springframework.validation.annotation.Validated;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -26,8 +22,6 @@ import java.util.List;
 
 /**
  * 时间槽生成与 BitMap 极速空闲球台检索接口。
- *
- * @author donglin
  */
 @Tag(name = "时间槽与BitMap检索")
 @Validated
@@ -86,14 +80,8 @@ public class SlotController {
             @RequestParam @NotNull @Positive Long venueId,
             @RequestParam @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             HttpServletRequest request) {
-        Long currentUserId = null;
         String token = AuthController.extractBearerToken(request);
-        if (StringUtils.hasText(token)) {
-            LoginUser loginUser = authService.resolveToken(token);
-            if (loginUser != null) {
-                currentUserId = loginUser.getUserId();
-            }
-        }
-        return ApiResponse.ok(slotService.getVenueSlotGrid(venueId, date, currentUserId));
+        LoginUser loginUser = StringUtils.hasText(token) ? authService.resolveToken(token) : null;
+        return ApiResponse.ok(slotService.getVenueSlotGrid(venueId, date, loginUser == null ? null : loginUser.getUserId()));
     }
 }

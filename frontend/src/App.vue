@@ -16,39 +16,31 @@
       />
 
       <main class="page-wrap">
-        <AdminConsoleView
-          v-if="isAdminUser && activeSpace === 'admin'"
-          :venue-id="venueId"
-        />
+        <AdminConsoleView v-if="isAdminUser && activeSpace === 'admin'" :venue-id="venueId" />
 
         <template v-else>
           <BookingView
             v-show="activeTab === 'booking'"
             ref="bookingRef"
             :venue-id="venueId"
-            @order-updated="onOrderUpdated"
+            @order-updated="ordersRef?.loadAll()"
             @create-match-with-slots="onCreateMatchWithSlots"
           />
-
           <MatchPlazaView
             v-show="activeTab === 'matchplay'"
             ref="matchRef"
             :venue-id="venueId"
             @room-changed="onRoomChanged"
           />
-
           <MyOrdersView
             v-if="activeTab === 'orders'"
             ref="ordersRef"
-            @data-changed="onOrdersDataChanged"
+            @data-changed="bookingRef?.loadGrid()"
           />
         </template>
       </main>
 
-      <ProfileDrawer
-        v-model="profileOpen"
-        @logged-out="onLoggedOut"
-      />
+      <ProfileDrawer v-model="profileOpen" @logged-out="onLoggedOut" />
     </div>
   </el-config-provider>
 </template>
@@ -71,11 +63,7 @@ const currentVenue = ref(null)
 const activeTab = ref('booking')
 const activeSpace = ref('player')
 const profileOpen = ref(false)
-const messageConfig = {
-  offset: 78,
-  grouping: true,
-  max: 3
-}
+const messageConfig = { offset: 78, grouping: true, max: 3 }
 
 const bookingRef = ref(null)
 const matchRef = ref(null)
@@ -83,11 +71,8 @@ const ordersRef = ref(null)
 
 async function loadVenue() {
   try {
-    const detail = await venueApi.detail(venueId.value)
-    currentVenue.value = detail?.venue || null
-  } catch {
-    // 忽略初次加载失败
-  }
+    currentVenue.value = (await venueApi.detail(venueId.value))?.venue || null
+  } catch { /* ignore */ }
 }
 
 function syncDefaultSpace() {
@@ -110,28 +95,18 @@ function onLoggedOut() {
 function onChangeTab(tab) {
   activeTab.value = tab
   if (tab === 'booking') bookingRef.value?.loadGrid()
-  if (tab === 'matchplay') matchRef.value?.loadRooms()
-  if (tab === 'orders') ordersRef.value?.loadAll()
+  else if (tab === 'matchplay') matchRef.value?.loadRooms()
+  else if (tab === 'orders') ordersRef.value?.loadAll()
 }
 
 function onSwitchSpace(space) {
   activeSpace.value = space
-  if (space === 'player') {
-    nextTick(() => bookingRef.value?.loadGrid())
-  }
-}
-
-function onOrderUpdated() {
-  ordersRef.value?.loadAll()
+  if (space === 'player') nextTick(() => bookingRef.value?.loadGrid())
 }
 
 function onRoomChanged() {
   bookingRef.value?.loadGrid()
   ordersRef.value?.loadAll()
-}
-
-function onOrdersDataChanged() {
-  bookingRef.value?.loadGrid()
 }
 
 async function onCreateMatchWithSlots(payload) {
